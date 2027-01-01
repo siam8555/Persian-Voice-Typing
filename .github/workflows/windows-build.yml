@@ -49,7 +49,9 @@ jobs:
 
       - name: Copy native TSF components to publish package
         shell: pwsh
-        run: Copy-Item src/PersianVoiceTyping/Tsf artifacts/Tsf -Recurse -Force
+        run: |
+          New-Item -ItemType Directory -Force artifacts/Tsf | Out-Null
+          Copy-Item src/PersianVoiceTyping/Tsf/* artifacts/Tsf/ -Recurse -Force
 
       - name: Add TSF installer scripts
         shell: pwsh
