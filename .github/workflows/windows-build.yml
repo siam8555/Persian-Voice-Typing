@@ -47,6 +47,10 @@ jobs:
       - name: Publish self-contained x64
         run: dotnet publish src/PersianVoiceTyping/PersianVoiceTyping.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts
 
+      - name: Copy native TSF components to publish package
+        shell: pwsh
+        run: Copy-Item src/PersianVoiceTyping/Tsf artifacts/Tsf -Recurse -Force
+
       - name: Add TSF installer scripts
         shell: pwsh
         run: Copy-Item scripts/Install-Tsf.ps1, scripts/Uninstall-Tsf.ps1 artifacts/
