@@ -402,9 +402,9 @@ public partial class MainWindow : Window
     {
         _dictationStopped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         try { await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('mic')?.click();"); } catch { }
-        _recording = false;
         StartButton.Content = "شروع دیکته";
         try { await _dictationStopped.Task.WaitAsync(TimeSpan.FromSeconds(2)); } catch (TimeoutException) { }
+        _recording = false;
         QueueTsfCommand("E");
         _dictationStopped = null;
         // TinyASR sends its final committed events through WebMessageReceived on stop.
@@ -430,9 +430,26 @@ public partial class MainWindow : Window
             NamedPipeServerStream? pipe = null;
             try
             {
-                pipe = new NamedPipeServerStream(pipeName, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
+                pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                     PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                await pipe.WaitForConnectionAsync(token).ConfigureAwait(false);
+                try
+                {
+                    await pipe.WaitForConnectionAsync(token).WaitAsync(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    if (_recording)
+                        await Dispatcher.InvokeAsync(() => StatusText.Text = "سرویس TSF در پنجره مقصد فعال نیست؛ در همان برنامه با Win+Space گزینه Persian Voice Typing را انتخاب کن.");
+                    continue;
+                }
+                var hello = new byte[32];
+                int helloCount = await pipe.ReadAsync(hello.AsMemory(), token).AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+                var helloText = Encoding.ASCII.GetString(hello, 0, helloCount);
+                if (!helloText.StartsWith("READY", StringComparison.Ordinal))
+                    throw new IOException("TSF service handshake was not received.");
+                if (_recording)
+                    await Dispatcher.InvokeAsync(() => StatusText.Text = "سرویس TSF در برنامه مقصد فعال است؛ دیکته زنده در حال درج است.");
                 while (pipe.IsConnected && !token.IsCancellationRequested)
                 {
                     if (queue.TryDequeue(out var text))
