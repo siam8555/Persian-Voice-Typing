@@ -17,7 +17,7 @@ public partial class MainWindow : Window
     private HwndSource? _source;
     private Forms.NotifyIcon? _tray;
     private DispatcherTimer? _pollTimer;
-    private bool _ready, _recording, _closing;
+    private bool _ready, _recording, _closing, _refreshInProgress;
     private string _lastText = "";
     private string _insertedStableText = "";
     private IntPtr _targetWindow = IntPtr.Zero;
@@ -153,7 +153,8 @@ public partial class MainWindow : Window
 
     private async Task RefreshTranscriptAsync()
     {
-        if (!_recording || TinyAsrView.CoreWebView2 is null) return;
+        if (!_recording || TinyAsrView.CoreWebView2 is null || _refreshInProgress) return;
+        _refreshInProgress = true;
         try
         {
             // TinyASR renders confirmed words in the first child of #out.
@@ -192,7 +193,8 @@ public partial class MainWindow : Window
                 StartButton.Content = "شروع دیکته";
             }
         }
-        catch { }
+        catch (Exception ex) { StatusText.Text = "خطا در دریافت متن: " + ex.Message; }
+        finally { _refreshInProgress = false; }
     }
 
     private async Task StopDictationAsync(bool insertText)
@@ -232,13 +234,11 @@ public partial class MainWindow : Window
         catch { }
     }
 
-    private static void PasteIntoTarget(string text, IntPtr target)
+    private void PasteIntoTarget(string text, IntPtr target)
     {
+        if (string.IsNullOrEmpty(text) || !IsWindow(target)) return;
         try
         {
-            System.Windows.Clipboard.SetText(text);
-            if (!IsWindow(target)) return;
-
             uint targetPid;
             uint targetThread = GetWindowThreadProcessId(target, out targetPid);
             uint currentThread = GetCurrentThreadId();
@@ -248,16 +248,26 @@ public partial class MainWindow : Window
                 if (targetThread != 0 && targetThread != currentThread)
                     attached = AttachThreadInput(currentThread, targetThread, true);
 
-                SetForegroundWindow(target);
-                Thread.Sleep(250);
+                if (!SetForegroundWindow(target))
+                    StatusText.Text = "هشدار: ویندوز اجازه تغییر پنجره فعال را نداد؛ تلاش برای درج ادامه دارد.";
+                Thread.Sleep(120);
 
-                var inputs = new[]
+                // Send UTF-16 code units as Unicode keyboard input; do not modify the clipboard.
+                var inputs = new INPUT[text.Length * 2];
+                for (int i = 0; i < text.Length; i++)
                 {
-                    Key(0x11, 0), Key(0x56, 0), Key(0x56, 2), Key(0x11, 2)
-                };
-                var sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+                    inputs[i * 2] = UnicodeKey(text[i], 0x0004);
+                    inputs[i * 2 + 1] = UnicodeKey(text[i], 0x0004 | 0x0002);
+                }
+
+                uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
                 if (sent != inputs.Length)
-                    throw new InvalidOperationException("ارسال کلیدهای Paste به برنامه مقصد ناموفق بود.");
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    throw new InvalidOperationException(
+                        $"ارسال ورودی یونیکد ناموفق بود (ارسال‌شده: {sent} از {inputs.Length}، کد خطا: {error}). " +
+                        "سطح دسترسی برنامه مقصد را با برنامه تایپ صوتی یکسان کنید.");
+                }
             }
             finally
             {
@@ -266,11 +276,12 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show("درج متن در برنامه مقصد انجام نشد.\n" + ex.Message,
-                "تایپ صوتی فارسی", MessageBoxButton.OK, MessageBoxImage.Warning);
+            StatusText.Text = "درج متن در برنامه مقصد انجام نشد: " + ex.Message;
         }
     }
 
-    private static INPUT Key(ushort key, uint flags) =>
-        new() { type = 1, U = new InputUnion { ki = new KEYBDINPUT { wVk = key, dwFlags = flags } } };
+    private static INPUT UnicodeKey(char character, uint flags) =>
+        new() { type = 1, U = new InputUnion { ki = new KEYBDINPUT { wVk = 0, wScan = character, dwFlags = flags } } };
+
+
 }
