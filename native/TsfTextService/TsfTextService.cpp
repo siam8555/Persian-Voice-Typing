@@ -286,6 +286,10 @@ STDAPI DllRegisterServer() {
         if (SUCCEEDED(hr))
             hr = profiles->EnableLanguageProfile(CLSID_PersianVoiceTyping, 0x0429,
                 GUID_PersianVoiceTyping_Profile, TRUE);
+        // Make the new text service active immediately for the current user/session.
+        if (SUCCEEDED(hr))
+            hr = profiles->ActivateLanguageProfile(CLSID_PersianVoiceTyping, 0x0429,
+                GUID_PersianVoiceTyping_Profile);
     }
     profiles->Release();
     if (FAILED(hr)) return hr;
