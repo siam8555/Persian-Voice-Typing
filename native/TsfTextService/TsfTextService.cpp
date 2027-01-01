@@ -269,7 +269,7 @@ STDAPI DllRegisterServer() {
     if (FAILED(hr)) return hr;
     hr = SetStringValue(HKEY_LOCAL_MACHINE, key + L"\\InprocServer32", nullptr, module);
     if (FAILED(hr)) return hr;
-    hr = SetStringValue(HKEY_CURRENT_USER, key + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
+    hr = SetStringValue(HKEY_LOCAL_MACHINE, key + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
     if (FAILED(hr)) return hr;
 
     ITfInputProcessorProfiles* profiles = nullptr;
