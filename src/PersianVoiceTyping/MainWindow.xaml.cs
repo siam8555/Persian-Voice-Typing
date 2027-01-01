@@ -1,5 +1,6 @@
 using Microsoft.Web.WebView2.Core;
 using System.Runtime.InteropServices;
+using System.IO;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -13,7 +14,6 @@ public partial class MainWindow : Window
     private const int HotkeyId = 0x5056;
     private const uint ModControl = 0x0002, VkSpace = 0x20;
     private const int WmHotkey = 0x0312;
-    private const string TinyAsrUrl = "https://dkaraush.github.io/tinyasr/web/";
     private HwndSource? _source;
     private Forms.NotifyIcon? _tray;
     private DispatcherTimer? _pollTimer;
@@ -67,14 +67,23 @@ public partial class MainWindow : Window
                     args.State = CoreWebView2PermissionState.Allow;
             };
             TinyAsrView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+            var tinyAsrRoot = Path.Combine(AppContext.BaseDirectory, "TinyASR");
+            var localPage = Path.Combine(tinyAsrRoot, "web", "index.html");
+            if (!File.Exists(localPage))
+                throw new FileNotFoundException("فایل‌های موتور آفلاین TinyASR در بسته برنامه پیدا نشدند.", localPage);
+
+            // Serve bundled files through a virtual HTTPS origin so WebAssembly, workers,
+            // microphone access and model fetches work without contacting the Internet.
+            TinyAsrView.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                "tinyasr.local", tinyAsrRoot, CoreWebView2HostResourceAccessKind.Allow);
             TinyAsrView.CoreWebView2.NavigationCompleted += (_, args) =>
             {
                 _ready = args.IsSuccess;
                 StatusText.Text = _ready
-                    ? "TinyASR آماده است. میانبر Ctrl+Space را در پنجره مقصد بزنید."
-                    : "بارگذاری TinyASR ناموفق بود؛ اتصال اینترنت را بررسی کنید.";
+                    ? "موتور آفلاین TinyASR آماده است. برای شروع، در پنجره مقصد Ctrl+Space را بزنید."
+                    : "راه‌اندازی موتور آفلاین ناموفق بود؛ فایل‌های بسته را بررسی کنید.";
             };
-            TinyAsrView.Source = new Uri(TinyAsrUrl);
+            TinyAsrView.Source = new Uri("https://tinyasr.local/web/index.html");
             _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
             _pollTimer.Tick += async (_, _) => await RefreshTranscriptAsync();
             _pollTimer.Start();
