@@ -2,6 +2,7 @@ using Microsoft.Web.WebView2.Core;
 using System.Runtime.InteropServices;
 using System.IO;
 using System.IO.Pipes;
+using System.Collections.Concurrent;
 using System.Text;
 using System.Windows;
 using System.Windows.Interop;
@@ -25,8 +26,8 @@ public partial class MainWindow : Window
     private IntPtr _appWindow = IntPtr.Zero;
     private CancellationTokenSource? _pipeCts;
     private Task? _pipeServerTask;
-    private readonly SemaphoreSlim _pipeWriteLock = new(1, 1);
-    private NamedPipeServerStream? _tsfPipe;
+    private readonly ConcurrentQueue<string> _tsfPendingText = new();
+    private volatile NamedPipeServerStream? _tsfPipe;
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -228,7 +229,7 @@ public partial class MainWindow : Window
             _lastText = "";
             _insertedStableText = "";
             StartButton.Content = "توقف و درج متن";
-            StatusText.Text = "در حال گوش‌دادن... متن پس از توقف در محل نشانگر برنامه مقصد درج می‌شود.";
+            StatusText.Text = "در حال گوش‌دادن... متن تأییدشده به‌صورت تدریجی در برنامه مقصد درج می‌شود.";
         }
         catch (Exception ex) { StatusText.Text = "شروع ضبط ناموفق بود: " + ex.Message; }
     }
@@ -268,7 +269,7 @@ public partial class MainWindow : Window
         // TinyASR sends its final committed events through WebMessageReceived on stop.
         // The transcript shown in the app is the committed text received from that stream.
         StatusText.Text = insertText
-            ? "دیکته متوقف شد؛ متن تأییدشده هنگام صحبت و بخش پایانی هنگام توقف درج شد."
+            ? "دیکته متوقف شد؛ متن نهایی ارسال شد."
             : "ضبط متوقف شد.";
     }
 
@@ -285,53 +286,42 @@ public partial class MainWindow : Window
             NamedPipeServerStream? pipe = null;
             try
             {
-                pipe = new NamedPipeServerStream(
-                    "PersianVoiceTyping-Tsf",
-                    PipeDirection.Out,
-                    1,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous);
+                pipe = new NamedPipeServerStream("PersianVoiceTyping-Tsf", PipeDirection.Out, 1,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 _tsfPipe = pipe;
                 await pipe.WaitForConnectionAsync(token).ConfigureAwait(false);
                 while (pipe.IsConnected && !token.IsCancellationRequested)
-                    await Task.Delay(100, token).ConfigureAwait(false);
+                {
+                    if (_tsfPendingText.TryDequeue(out var text))
+                    {
+                        var bytes = Encoding.UTF8.GetBytes(text + "\n");
+                        try { await pipe.WriteAsync(bytes, token).ConfigureAwait(false); await pipe.FlushAsync(token).ConfigureAwait(false); }
+                        catch { _tsfPendingText.Enqueue(text); throw; }
+                    }
+                    else
+                    {
+                        // Heartbeat detects a disconnected client; the TSF service ignores empty lines.
+                        await pipe.WriteAsync(new byte[] { 10 }, token).ConfigureAwait(false);
+                        await pipe.FlushAsync(token).ConfigureAwait(false);
+                        await Task.Delay(500, token).ConfigureAwait(false);
+                    }
+                }
             }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { if (token.IsCancellationRequested) break; }
             catch (IOException) { }
-            finally
-            {
-                if (ReferenceEquals(_tsfPipe, pipe)) _tsfPipe = null;
-                pipe?.Dispose();
-            }
+            catch (Exception ex) { await Dispatcher.InvokeAsync(() => StatusText.Text = "ارتباط سرویس TSF قطع شد: " + ex.Message); }
+            finally { if (ReferenceEquals(_tsfPipe, pipe)) _tsfPipe = null; pipe?.Dispose(); }
         }
     }
 
-    private async Task SendTextToTsfAsync(string text)
+    private Task SendTextToTsfAsync(string text)
     {
-        if (string.IsNullOrEmpty(text)) return;
-        await _pipeWriteLock.WaitAsync();
-        try
-        {
-            var pipe = _tsfPipe;
-            if (pipe is null || !pipe.IsConnected)
-            {
-                await Dispatcher.InvokeAsync(() =>
-                    StatusText.Text = "سرویس TSF متصل نیست. از نوار زبان ویندوز، صفحه‌کلید «Persian Voice Typing» را انتخاب کنید.");
-                return;
-            }
-
-            var bytes = Encoding.UTF8.GetBytes(text.Replace("\\r", "").Replace("\\n", " ") + "\\n");
-            await pipe.WriteAsync(bytes);
-            await pipe.FlushAsync();
-        }
-        catch (Exception ex)
-        {
-            await Dispatcher.InvokeAsync(() => StatusText.Text = "ارسال متن به TSF ناموفق بود: " + ex.Message);
-        }
-        finally { _pipeWriteLock.Release(); }
+        if (!string.IsNullOrEmpty(text)) _tsfPendingText.Enqueue(text.Replace("\r", "").Replace("\n", " "));
+        if (_tsfPipe is null || !_tsfPipe.IsConnected)
+            StatusText.Text = "متن تشخیص داده شد، اما سرویس TSF هنوز متصل نیست؛ صفحه‌کلید Persian Voice Typing را در نوار زبان انتخاب کنید.";
+        return Task.CompletedTask;
     }
-
     private void PasteIntoTarget(string text, IntPtr target)
     {
         if (string.IsNullOrEmpty(text) || !IsWindow(target)) return;
