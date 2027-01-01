@@ -24,6 +24,8 @@ public partial class MainWindow : Window
     private bool _ready, _recording, _closing;
     private string _lastText = "";
     private string _insertedStableText = "";
+    private string _lastSentLiveText = "";
+    private TaskCompletionSource<bool>? _dictationStopped;
     private IntPtr _targetWindow = IntPtr.Zero;
     private uint _targetProcessId;
     private uint _targetThreadId;
@@ -43,6 +45,14 @@ public partial class MainWindow : Window
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct GUITHREADINFO
+    {
+        public uint cbSize, flags;
+        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public RECT rcCaret;
+    }
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO info);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct INPUT { public uint type; public InputUnion U; }
@@ -87,6 +97,38 @@ public partial class MainWindow : Window
             // microphone access and model fetches work without contacting the Internet.
             TinyAsrView.CoreWebView2.SetVirtualHostNameToFolderMapping(
                 "tinyasr.local", tinyAsrRoot, CoreWebView2HostResourceAccessKind.Allow);
+            // TinyASR can use its multi-threaded WebAssembly build only in an
+            // isolated origin. Serve bundled same-origin assets with COOP/COEP.
+            TinyAsrView.CoreWebView2.AddWebResourceRequestedFilter(
+                "https://tinyasr.local/*", CoreWebView2WebResourceContext.All);
+            TinyAsrView.CoreWebView2.WebResourceRequested += (_, args) =>
+            {
+                try
+                {
+                    var uri = new Uri(args.Request.Uri);
+                    var relative = Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'))
+                        .Replace('/', Path.DirectorySeparatorChar);
+                    var rootPath = Path.GetFullPath(tinyAsrRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    var filePath = Path.GetFullPath(Path.Combine(tinyAsrRoot, relative));
+                    if (!filePath.StartsWith(rootPath, StringComparison.OrdinalIgnoreCase) || !File.Exists(filePath)) return;
+                    var mime = Path.GetExtension(filePath).ToLowerInvariant() switch
+                    {
+                        ".html" => "text/html; charset=utf-8",
+                        ".js" => "text/javascript; charset=utf-8",
+                        ".wasm" => "application/wasm",
+                        ".gz" => "application/gzip",
+                        ".css" => "text/css; charset=utf-8",
+                        _ => "application/octet-stream"
+                    };
+                    var headers = "Content-Type: " + mime + "\r\n" +
+                        "Cross-Origin-Opener-Policy: same-origin\r\n" +
+                        "Cross-Origin-Embedder-Policy: require-corp\r\n" +
+                        "Cross-Origin-Resource-Policy: same-origin\r\n";
+                    args.Response = TinyAsrView.CoreWebView2.Environment.CreateWebResourceResponse(
+                        new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read), 200, "OK", headers);
+                }
+                catch (Exception ex) { Debug.WriteLine("TinyASR resource response: " + ex); }
+            };
             TinyAsrView.CoreWebView2.WebMessageReceived += (_, args) =>
             {
                 try
@@ -110,7 +152,12 @@ public partial class MainWindow : Window
                     else if (kind == "model-ready")
                     {
                         _ready = true;
-                        StatusText.Text = "مدل فارسی آماده است؛ برای شروع دیکته در برنامه مقصد Ctrl+Space را بزنید.";
+                        var threads = root.TryGetProperty("threads", out var threadValue) ? threadValue.GetInt32() : 1;
+                        StatusText.Text = "مدل فارسی آماده است (" + threads + " رشته پردازشی)؛ برای شروع دیکته Ctrl+Space را بزنید.";
+                    }
+                    else if (kind == "dictation-stopped")
+                    {
+                        _dictationStopped?.TrySetResult(true);
                     }
                     else if (kind == "model-error")
                     {
@@ -135,7 +182,7 @@ public partial class MainWindow : Window
                 // only the frozen prefix is eligible for permanent insertion.
                 await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
                   if (window.__pvtBootTimer || window.__pvtObserverInstalled) return;
-                  let lastLive = '', lastCommitted = '', preloadStarted = false, attempts = 0;
+                  let lastLive = '', lastCommitted = '', preloadStarted = false, attempts = 0, engineThreads = 1;
                   const post = message => window.chrome.webview.postMessage(message);
                   const read = el => el && !el.classList.contains('empty') ? (el.innerText || el.textContent || '') : '';
                   const attach = () => {
@@ -144,11 +191,16 @@ public partial class MainWindow : Window
                     const model = document.getElementById('model');
                     if (!out || !status || !model || typeof getModel !== 'function') return false;
                     window.__pvtObserverInstalled = true;
+                    if (!window.__pvtWorkerHooks && typeof worker !== 'undefined' && worker) {
+                      window.__pvtWorkerHooks = true;
+                      worker.addEventListener('message', ev => {
+                        if (ev.data?.type === 'ready') engineThreads = ev.data.threads || 1;
+                        if (ev.data?.type === 'stopped') post({type:'dictation-stopped'});
+                      });
+                    }
                     const send = () => {
                       const frozen = read(out.children[0]);
-                      const open = read(out.children[1]);
-                      const tail = read(out.children[2]);
-                      const live = frozen + open + tail;
+                      const live = out.querySelector('.empty') ? '' : (out.innerText || out.textContent || '');
                       if (live !== lastLive || frozen !== lastCommitted) {
                         lastLive = live; lastCommitted = frozen;
                         post({type:'live', text:live, committed:frozen});
@@ -161,7 +213,7 @@ public partial class MainWindow : Window
                       preloadStarted = true;
                       post({type:'engine-ready'});
                       Promise.resolve().then(() => getModel(+opt.value)).then(() => {
-                        post({type:'model-ready'});
+                        post({type:'model-ready', threads:engineThreads, isolated:!!window.crossOriginIsolated});
                       }).catch(err => post({type:'model-error', error:String(err && (err.stack || err.message) || err)}));
                     };
                     new MutationObserver(send).observe(out, {subtree:true, childList:true, characterData:true});
