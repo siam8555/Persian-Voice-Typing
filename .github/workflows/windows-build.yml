@@ -45,6 +45,13 @@ jobs:
           if ((Get-Item "$bundle/models/silero_vad.onnx.gz").Length -lt 500000) { throw "VAD model download is incomplete." }
           Write-Host "Bundled TinyASR web runtime and Persian/VAD models."
 
+      - name: Validate TinyASR runtime and Persian model in Chromium
+        shell: pwsh
+        run: |
+          npm install --no-save playwright
+          npx playwright install chromium
+          node tests/tinyasr-runtime-smoke.cjs src/PersianVoiceTyping/TinyASR
+
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
