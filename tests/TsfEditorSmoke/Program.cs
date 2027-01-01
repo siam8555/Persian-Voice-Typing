@@ -53,7 +53,7 @@ internal static class Program
                 var pid = Environment.ProcessId;
                 var tid = GetCurrentThreadId();
                 var pipeName = $"PersianVoiceTyping-Tsf-{pid}-{tid}";
-                await using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.Out, 1,
+                await using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 var connection = pipe.WaitForConnectionAsync();
 
@@ -66,19 +66,25 @@ internal static class Program
                 var hr = ActivateTsfProfile();
                 if (hr < 0) Marshal.ThrowExceptionForHR(hr);
                 await connection.WaitAsync(TimeSpan.FromSeconds(20));
+                var hello = new byte[32];
+                var helloCount = await pipe.ReadAsync(hello).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+                if (!Encoding.ASCII.GetString(hello, 0, helloCount).StartsWith("READY", StringComparison.Ordinal))
+                    throw new InvalidOperationException("TSF activation handshake was not received.");
 
-                var expected = "سلام";
-                var bytes = Encoding.UTF8.GetBytes(expected + "\n");
-                await pipe.WriteAsync(bytes);
+                // Simulate live partial hypotheses: the second snapshot must replace
+                // the first dictation range rather than append duplicate words.
+                var commands = Encoding.UTF8.GetBytes("B\nUسلام\nUسلام دنیا\nE\n");
+                await pipe.WriteAsync(commands);
                 await pipe.FlushAsync();
 
+                var expected = "سلام دنیا";
                 var deadline = DateTime.UtcNow.AddSeconds(10);
                 while (DateTime.UtcNow < deadline && editor.Text != expected)
-                    await Task.Delay(50);
+                    await Task.Delay(25);
                 if (editor.Text != expected)
-                    throw new InvalidOperationException($"TSF did not insert the expected text. Actual editor text: '{editor.Text}'");
+                    throw new InvalidOperationException($"TSF live replacement failed. Expected '{expected}', actual '{editor.Text}'");
 
-                File.WriteAllText(resultPath, "PASS: Persian text was inserted into a focused WPF TextBox through the registered TSF service.");
+                File.WriteAllText(resultPath, "PASS: TSF connected, acknowledged activation, inserted a live hypothesis, replaced it with a revised hypothesis, and ended the session without duplicate text.");
                 app.Shutdown(0);
             }
             catch (Exception ex)
