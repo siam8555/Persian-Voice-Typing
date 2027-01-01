@@ -8,6 +8,7 @@
     <ProjectGuid>{C04D5F7A-6E1B-4F42-95AB-7CDE4F80E8B1}</ProjectGuid>
     <Keyword>Win32Proj</Keyword>
     <RootNamespace>PersianVoiceTypingTsf</RootNamespace>
+    <TargetName>PersianVoiceTypingTsf</TargetName>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
