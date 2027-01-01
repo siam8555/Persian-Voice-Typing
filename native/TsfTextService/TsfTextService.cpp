@@ -241,7 +241,7 @@ STDAPI DllRegisterServer() {
     wchar_t guid[64]{};
     StringFromGUID2(CLSID_PersianVoiceTyping, guid, 64);
     std::wstring key = L"Software\\Classes\\CLSID\\" + std::wstring(guid);
-    HRESULT hr = SetStringValue(HKEY_CURRENT_USER, key, nullptr, L"Persian Voice Typing TSF");
+    HRESULT hr = SetStringValue(HKEY_LOCAL_MACHINE, key, nullptr, L"Persian Voice Typing TSF");
     if (FAILED(hr)) return hr;
     hr = SetStringValue(HKEY_CURRENT_USER, key + L"\\InprocServer32", nullptr, module);
     if (FAILED(hr)) return hr;
@@ -279,7 +279,7 @@ STDAPI DllRegisterServer() {
 STDAPI DllUnregisterServer() {
     wchar_t guid[64]{}; StringFromGUID2(CLSID_PersianVoiceTyping, guid, 64);
     std::wstring key = L"Software\\Classes\\CLSID\\" + std::wstring(guid);
-    RegDeleteTreeW(HKEY_CURRENT_USER, key.c_str());
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, key.c_str());
     ITfCategoryMgr* categories = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
         IID_ITfCategoryMgr, reinterpret_cast<void**>(&categories))) && categories) {
