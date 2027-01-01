@@ -33,10 +33,11 @@ jobs:
           $newCatch = 'catch (err) { dl.innerHTML = `Could not download ${esc(BASE + M.file)}: ${esc(err.message)}`; loading[M.file]?.fail(err); delete loading[M.file]; }'
           if (!$html.Contains($oldCatch)) { throw "TinyASR download error patch target not found; upstream changed." }
           $html = $html.Replace($oldCatch, $newCatch)
-          $oldError = '  } else if (m.type === "error") {' + "`n" + '    status("Error: " + esc(m.text));'
-          $newError = '  } else if (m.type === "error") {' + "`n" + '    Object.values(loading).forEach(item => item.fail?.(new Error(m.text)));' + "`n" + '    status("Error: " + esc(m.text));'
-          if (!$html.Contains($oldError)) { throw "TinyASR worker error patch target not found; upstream changed." }
-          $html = $html.Replace($oldError, $newError)
+          $errorPattern = '(?m)^[ \t]*\} else if \(m\.type === "error"\) \{\r?\n[ \t]*status\("Error: " \+ esc\(m\.text\)\);'
+          $errorReplacement = '  } else if (m.type === "error") {' + "`n" + '    Object.values(loading).forEach(item => item.fail?.(new Error(m.text)));' + "`n" + '    status("Error: " + esc(m.text));'
+          $patched = [regex]::Replace($html, $errorPattern, $errorReplacement, 1)
+          if ($patched -eq $html) { throw "TinyASR worker error patch target not found; upstream formatting changed." }
+          $html = $patched
           Set-Content -Path $index -Value $html -NoNewline -Encoding utf8
           curl.exe -L --fail --retry 3 "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/fa.tzf.gz" -o "$bundle/models/fa.tzf.gz"
           curl.exe -L --fail --retry 3 "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz" -o "$bundle/models/silero_vad.onnx.gz"
