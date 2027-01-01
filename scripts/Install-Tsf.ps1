@@ -19,7 +19,8 @@ function Invoke-Registration([string]$Label, [string]$Regsvr, [string]$Dll) {
     Write-Host "DLL: $Dll"
     if (!(Test-Path $Regsvr)) { throw "regsvr32 executable not found: $Regsvr" }
     if (!(Test-Path $Dll)) { throw "TSF DLL not found: $Dll" }
-    $p = Start-Process -FilePath $Regsvr -ArgumentList @('/s', $Dll) -Wait -PassThru
+    $quotedDll = '"' + $Dll + '"'
+    $p = Start-Process -FilePath $Regsvr -ArgumentList @('/s', $quotedDll) -Wait -PassThru
     Write-Host "RESULT: $Label exit code = $($p.ExitCode)"
     if ($p.ExitCode -ne 0) {
         throw "$Label failed. regsvr32 exit code: $($p.ExitCode). Check Windows Event Viewer and this log."
