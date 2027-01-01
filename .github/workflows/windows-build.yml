@@ -1,7 +1,7 @@
 name: Windows offline build
 on:
   push:
-    branches: [ main, master, ci/runtime-tsf-validation ]
+    branches: [ main, master, ci/runtime-tsf-validation, fix/session-reset-word-diagnostics ]
   workflow_dispatch:
 concurrency:
   group: windows-build-${{ github.ref }}
