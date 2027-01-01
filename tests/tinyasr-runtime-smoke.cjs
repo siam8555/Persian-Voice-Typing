@@ -11,8 +11,6 @@ const server = http.createServer((req, res) => {
   if (!file.startsWith(root + path.sep) && file !== path.join(root, 'web', 'index.html')) { res.writeHead(403).end(); return; }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404).end(String(err)); return; }
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     res.setHeader('Content-Type', mime[path.extname(file)] || 'application/octet-stream');
     res.end(data);
   });
@@ -27,7 +25,12 @@ const server = http.createServer((req, res) => {
     page.on('console', msg => { if (msg.type() === 'error') console.error('[browser]', msg.text()); });
     page.on('pageerror', err => console.error('[pageerror]', err.stack || err));
     await page.goto(`http://127.0.0.1:${address.port}/web/index.html`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => /^Ready/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 120000 });
+    try {
+      await page.waitForFunction(() => /^Ready/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 60000 });
+    } catch (err) {
+      const diagnostics = await page.evaluate(() => ({ status: document.getElementById('status')?.textContent, isolated: crossOriginIsolated, resources: performance.getEntriesByType('resource').filter(x => x.responseStatus >= 400).map(x => ({ name: x.name, status: x.responseStatus })) }));
+      throw new Error('TinyASR engine did not become ready: ' + JSON.stringify(diagnostics) + '\\n' + err.message);
+    }
     const modelIndex = await page.evaluate(() => Number([...document.querySelector('#model').options].find(o => /Persian/i.test(o.text))?.value));
     if (modelIndex < 0) throw new Error('Persian model option is missing');
     const started = Date.now();
