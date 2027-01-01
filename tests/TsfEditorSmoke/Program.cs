@@ -11,6 +11,12 @@ internal static class Program
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadKeyboardLayout(string pwszKLID, uint flags);
+
+    private const uint KLF_ACTIVATE = 0x00000001;
+    private const uint KLF_SUBSTITUTE_OK = 0x00000002;
+
     [DllImport("PersianVoiceTypingTsf.dll", EntryPoint = "PVT_ActivateProfileForCurrentThread",
         ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
     private static extern int ActivateTsfProfile();
@@ -50,6 +56,12 @@ internal static class Program
                 await using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.Out, 1,
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 var connection = pipe.WaitForConnectionAsync();
+
+                // Activate Persian as the current input language first; TSF rejects
+                // ActivateLanguageProfile when its language is not currently active.
+                var keyboard = LoadKeyboardLayout("00000429", KLF_ACTIVATE | KLF_SUBSTITUTE_OK);
+                if (keyboard == IntPtr.Zero)
+                    throw new InvalidOperationException("Persian keyboard layout could not be loaded. Win32=" + Marshal.GetLastWin32Error());
 
                 var hr = ActivateTsfProfile();
                 if (hr < 0) Marshal.ThrowExceptionForHR(hr);
