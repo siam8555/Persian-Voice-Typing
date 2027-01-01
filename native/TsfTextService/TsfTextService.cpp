@@ -68,6 +68,7 @@ class PersianTextService final : public ITfTextInputProcessor {
     std::atomic<ULONG> refs_{ 1 };
     ITfThreadMgr* threadMgr_ = nullptr;
     TfClientId clientId_ = TF_CLIENTID_NULL;
+    DWORD activationThreadId_ = 0;
     HWND window_ = nullptr;
     std::atomic<bool> running_{ false };
     std::thread pipeThread_;
@@ -120,7 +121,7 @@ class PersianTextService final : public ITfTextInputProcessor {
 
     void PipeLoop() {
         wchar_t pipeName[128]{};
-        swprintf_s(pipeName, L"\\\\.\\pipe\\PersianVoiceTyping-Tsf-%lu-%lu", GetCurrentProcessId(), GetCurrentThreadId());
+        swprintf_s(pipeName, L"\\\\.\\pipe\\PersianVoiceTyping-Tsf-%lu-%lu", GetCurrentProcessId(), activationThreadId_);
         while (running_) {
             if (!WaitNamedPipeW(pipeName, 1000)) { Sleep(250); continue; }
             HANDLE pipe = CreateFileW(pipeName, GENERIC_READ, 0, nullptr, OPEN_EXISTING,
@@ -178,6 +179,7 @@ public:
         if (!manager) return E_INVALIDARG;
         threadMgr_ = manager; threadMgr_->AddRef();
         clientId_ = clientId;
+        activationThreadId_ = GetCurrentThreadId();
 
         WNDCLASSW wc{};
         wc.lpfnWndProc = WindowProc;
@@ -199,6 +201,7 @@ public:
         if (window_) { DestroyWindow(window_); window_ = nullptr; }
         if (threadMgr_) { threadMgr_->Release(); threadMgr_ = nullptr; }
         clientId_ = TF_CLIENTID_NULL;
+        activationThreadId_ = 0;
         return S_OK;
     }
 };
