@@ -120,7 +120,7 @@ class PersianTextService final : public ITfTextInputProcessor {
 
     void PipeLoop() {
         wchar_t pipeName[128]{};
-        swprintf_s(pipeName, L"\\\\.\\pipe\\PersianVoiceTyping-Tsf-%lu", GetCurrentProcessId());
+        swprintf_s(pipeName, L"\\\\.\\pipe\\PersianVoiceTyping-Tsf-%lu-%lu", GetCurrentProcessId(), GetCurrentThreadId());
         while (running_) {
             if (!WaitNamedPipeW(pipeName, 1000)) { Sleep(250); continue; }
             HANDLE pipe = CreateFileW(pipeName, GENERIC_READ, 0, nullptr, OPEN_EXISTING,
