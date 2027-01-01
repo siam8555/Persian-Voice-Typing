@@ -222,7 +222,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show("درج متن در برنامه مقصد انجام نشد.\n" + ex.Message,
+            System.Windows.MessageBox.Show("درج متن در برنامه مقصد انجام نشد.\n" + ex.Message,
                 "تایپ صوتی فارسی", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
