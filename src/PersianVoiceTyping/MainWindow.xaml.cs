@@ -28,11 +28,10 @@ public partial class MainWindow : Window
     private TaskCompletionSource<bool>? _dictationStopped;
     private IntPtr _targetWindow = IntPtr.Zero;
     private uint _targetProcessId;
-    private uint _targetThreadId;
     private IntPtr _appWindow = IntPtr.Zero;
     private CancellationTokenSource? _pipeCts;
-    private readonly ConcurrentDictionary<ulong, ConcurrentQueue<string>> _tsfPendingText = new();
-    private readonly ConcurrentDictionary<ulong, Task> _tsfPipeTasks = new();
+    private readonly ConcurrentDictionary<uint, ConcurrentQueue<string>> _tsfPendingText = new();
+    private readonly ConcurrentDictionary<uint, Task> _tsfPipeTasks = new();
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -328,14 +327,14 @@ public partial class MainWindow : Window
         // Resolve the actual focused child control, not just the top-level window.
         // Office can host the active text client in a child HWND/thread.
         _targetWindow = GetForegroundWindow();
-        var foregroundThread = GetWindowThreadProcessId(_targetWindow, out _targetProcessId);
+        GetWindowThreadProcessId(_targetWindow, out _targetProcessId);
         var focusInfo = new GUITHREADINFO { cbSize = (uint)Marshal.SizeOf<GUITHREADINFO>() };
         if (foregroundThread != 0 && GetGUIThreadInfo(foregroundThread, ref focusInfo) && focusInfo.hwndFocus != IntPtr.Zero)
         {
             _targetWindow = focusInfo.hwndFocus;
-            _targetThreadId = GetWindowThreadProcessId(_targetWindow, out _targetProcessId);
+            GetWindowThreadProcessId(_targetWindow, out _targetProcessId);
         }
-        else _targetThreadId = foregroundThread;
+
         if (_targetWindow == IntPtr.Zero || _targetProcessId == (uint)Environment.ProcessId)
         {
             StatusText.Text = "ابتدا در برنامه مقصد روی محل تایپ کلیک کنید و سپس Ctrl+Space را بزنید.";
@@ -420,85 +419,89 @@ public partial class MainWindow : Window
             : "ضبط متوقف شد.";
     }
 
-    private void EnsureTsfPipeServer(uint processId, uint threadId)
+    // Stable process-scoped IPC: the TSF DLL runs inside the target process.
+    private void EnsureTsfPipeServer(uint processId)
     {
-        if (processId == 0 || threadId == 0 || _pipeCts is null) return;
-        ulong key = ((ulong)processId << 32) | threadId;
-        _tsfPipeTasks.GetOrAdd(key, _ => Task.Run(() => TsfPipeServerLoopAsync(key, processId, threadId, _pipeCts.Token)));
+        if (processId == 0 || _pipeCts is null) return;
+        _tsfPipeTasks.GetOrAdd(processId, pid =>
+            Task.Run(() => TsfPipeServerLoopAsync(pid, _pipeCts.Token)));
     }
 
-    private async Task TsfPipeServerLoopAsync(ulong key, uint processId, uint threadId, CancellationToken token)
+    private async Task TsfPipeServerLoopAsync(uint processId, CancellationToken token)
     {
-        var queue = _tsfPendingText.GetOrAdd(key, _ => new ConcurrentQueue<string>());
-        var pipeName = $"PersianVoiceTyping-Tsf-{processId}-{threadId}";
+        var queue = _tsfPendingText.GetOrAdd(processId, _ => new ConcurrentQueue<string>());
+        var pipeName = $"PersianVoiceTyping-Tsf-{processId}";
         while (!token.IsCancellationRequested)
         {
             NamedPipeServerStream? pipe = null;
             try
             {
-                pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 try
                 {
-                    await pipe.WaitForConnectionAsync(token).WaitAsync(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+                    await pipe.WaitForConnectionAsync(token).WaitAsync(TimeSpan.FromSeconds(2), token)
+                        .ConfigureAwait(false);
                 }
                 catch (TimeoutException)
                 {
                     if (_recording)
-                        await Dispatcher.InvokeAsync(() => StatusText.Text = "سرویس TSF در پنجره مقصد فعال نیست؛ در همان برنامه با Win+Space گزینه Persian Voice Typing را انتخاب کن.");
+                        await Dispatcher.InvokeAsync(() => StatusText.Text =
+                            "سرویس TSF در برنامه مقصد فعال نیست؛ در همان برنامه با Win+Space گزینه Persian Voice Typing را انتخاب کن.");
                     continue;
                 }
-                // Read the complete READY line; a pipe read may return partial data.
+
                 var helloBuffer = new byte[32];
-                var helloTextBuilder = new StringBuilder();
+                var helloBuilder = new StringBuilder();
                 using (var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     handshakeCts.CancelAfter(TimeSpan.FromSeconds(10));
-                    while (!helloTextBuilder.ToString().Contains("\n", StringComparison.Ordinal))
+                    while (!helloBuilder.ToString().Contains("\\n", StringComparison.Ordinal))
                     {
-                        int helloCount = await pipe.ReadAsync(helloBuffer.AsMemory(), handshakeCts.Token)
+                        int count = await pipe.ReadAsync(helloBuffer.AsMemory(), handshakeCts.Token)
                             .ConfigureAwait(false);
-                        if (helloCount == 0)
-                            throw new IOException("TSF pipe closed before READY handshake.");
-                        helloTextBuilder.Append(Encoding.ASCII.GetString(helloBuffer, 0, helloCount));
-                        if (helloTextBuilder.Length > 128)
+                        if (count == 0) throw new IOException("TSF pipe closed before READY handshake.");
+                        helloBuilder.Append(Encoding.ASCII.GetString(helloBuffer, 0, count));
+                        if (helloBuilder.Length > 128)
                             throw new IOException("TSF READY handshake exceeded 128 bytes.");
                     }
                 }
-                var helloText = helloTextBuilder.ToString();
-                if (!helloText.StartsWith("READY\n", StringComparison.Ordinal))
-                    throw new IOException("Unexpected TSF handshake: " + helloText.Replace("\r", "\\r").Replace("\n", "\\n"));
+                var hello = helloBuilder.ToString();
+                if (!hello.StartsWith("READY\\n", StringComparison.Ordinal))
+                    throw new IOException("Unexpected TSF handshake: " +
+                        hello.Replace("\\r", "\\\\r").Replace("\\n", "\\\\n"));
+
                 if (_recording)
-                    await Dispatcher.InvokeAsync(() => StatusText.Text = "سرویس TSF در برنامه مقصد فعال است؛ دیکته زنده در حال درج است.");
+                    await Dispatcher.InvokeAsync(() => StatusText.Text =
+                        "سرویس TSF در برنامه مقصد فعال است؛ دیکته زنده در حال درج است.");
+
                 while (pipe.IsConnected && !token.IsCancellationRequested)
                 {
-                    if (queue.TryDequeue(out var text))
+                    if (queue.TryDequeue(out var command))
                     {
-                        var bytes = Encoding.UTF8.GetBytes(text + "\n");
-                        try { await pipe.WriteAsync(bytes, token).ConfigureAwait(false); await pipe.FlushAsync(token).ConfigureAwait(false); }
-                        catch { queue.Enqueue(text); throw; }
+                        var bytes = Encoding.UTF8.GetBytes(command + "\\n");
+                        try
+                        {
+                            await pipe.WriteAsync(bytes, token).ConfigureAwait(false);
+                            await pipe.FlushAsync(token).ConfigureAwait(false);
+                        }
+                        catch { queue.Enqueue(command); throw; }
                     }
-                    else
-                    {
-                        await Task.Delay(10, token).ConfigureAwait(false);
-                    }
+                    else await Task.Delay(10, token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { if (token.IsCancellationRequested) break; }
-            catch (IOException ex)
-            {
-                await LogTsfDiagnosticAsync(processId, threadId, "IO", ex);
-            }
+            catch (IOException ex) { await LogTsfDiagnosticAsync(processId, 0, "IO", ex); }
             catch (Exception ex)
             {
-                await LogTsfDiagnosticAsync(processId, threadId, "UNEXPECTED", ex);
+                await LogTsfDiagnosticAsync(processId, 0, "UNEXPECTED", ex);
                 await Dispatcher.InvokeAsync(() => StatusText.Text =
                     "ارتباط سرویس TSF قطع شد: " + ex.GetType().Name + ": " + ex.Message);
             }
             finally { pipe?.Dispose(); }
         }
-        _tsfPipeTasks.TryRemove(key, out _);
+        _tsfPipeTasks.TryRemove(processId, out _);
     }
 
     private static async Task LogTsfDiagnosticAsync(uint processId, uint threadId, string category, Exception ex)
@@ -519,11 +522,11 @@ public partial class MainWindow : Window
 
     private void QueueTsfCommand(string command)
     {
-        if (_targetProcessId == 0 || _targetThreadId == 0 || string.IsNullOrEmpty(command)) return;
-        ulong key = ((ulong)_targetProcessId << 32) | _targetThreadId;
+        if (_targetProcessId == 0 || string.IsNullOrEmpty(command)) return;
+        uint key = _targetProcessId;
         var queue = _tsfPendingText.GetOrAdd(key, _ => new ConcurrentQueue<string>());
         queue.Enqueue(command.Replace("\r", "").Replace("\n", " "));
-        EnsureTsfPipeServer(_targetProcessId, _targetThreadId);
+        EnsureTsfPipeServer(_targetProcessId);
     }
     private void PasteIntoTarget(string text, IntPtr target)
     {
