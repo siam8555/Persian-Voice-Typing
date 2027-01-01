@@ -33,8 +33,8 @@ jobs:
           $newCatch = 'catch (err) { dl.innerHTML = `Could not download ${esc(BASE + M.file)}: ${esc(err.message)}`; loading[M.file]?.fail(err); delete loading[M.file]; }'
           if (!$html.Contains($oldCatch)) { throw "TinyASR download error patch target not found; upstream changed." }
           $html = $html.Replace($oldCatch, $newCatch)
-          $oldError = '  } else if (m.type === "error") {' + "`n" + '    status("Error: " + esc(m.text));'
-          $newError = '  } else if (m.type === "error") {' + "`n" + '    Object.values(loading).forEach(item => item.fail?.(new Error(m.text)));' + "`n" + '    status("Error: " + esc(m.text));'
+          $oldError = '    } else if (m.type === "error") {' + "`n" + '      status("Error: " + esc(m.text));'
+          $newError = '    } else if (m.type === "error") {' + "`n" + '      Object.values(loading).forEach(item => item.fail?.(new Error(m.text)));' + "`n" + '      status("Error: " + esc(m.text));'
           if (!$html.Contains($oldError)) { throw "TinyASR worker error patch target not found; upstream changed." }
           $html = $html.Replace($oldError, $newError)
           Set-Content -Path $index -Value $html -NoNewline -Encoding utf8
