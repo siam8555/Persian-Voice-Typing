@@ -90,50 +90,44 @@ jobs:
           Get-Content $env:PVT_TSF_TEST_RESULT
           if (!(Get-Content $env:PVT_TSF_TEST_RESULT -Raw).StartsWith("PASS:")) { throw "TSF editor test did not report PASS." }
 
-      - name: Publish self-contained x64
-        run: dotnet publish src/PersianVoiceTyping/PersianVoiceTyping.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts
+      - name: Publish portable self-contained x64
+        shell: pwsh
+        run: dotnet publish src/PersianVoiceTyping/PersianVoiceTyping.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts/portable
 
-      - name: Copy native TSF components to publish package
+      - name: Add portable TSF components and registration scripts
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force artifacts/Tsf | Out-Null
-          Copy-Item src/PersianVoiceTyping/Tsf/* artifacts/Tsf/ -Recurse -Force
+          New-Item -ItemType Directory -Force artifacts/portable/Tsf | Out-Null
+          Copy-Item src/PersianVoiceTyping/Tsf/* artifacts/portable/Tsf/ -Recurse -Force
+          Copy-Item scripts/Install-Tsf.ps1, scripts/Uninstall-Tsf.ps1 artifacts/portable/
 
-      - name: Add TSF installer scripts
-        shell: pwsh
-        run: Copy-Item scripts/Install-Tsf.ps1, scripts/Uninstall-Tsf.ps1 artifacts/
-
-      - name: Verify offline runtime payload
+      - name: Verify portable offline package
         shell: pwsh
         run: |
-          $root = "artifacts/TinyASR"
-          if (!(Test-Path "$root/web/index.html")) { throw "TinyASR web runtime missing from publish output." }
-          if (!(Test-Path "$root/models/fa.tzf.gz")) { throw "Persian model missing from publish output." }
-          if (!(Test-Path "$root/models/silero_vad.onnx.gz")) { throw "VAD model missing from publish output." }
-          if (!(Test-Path "artifacts/Tsf/x64/PersianVoiceTypingTsf.dll")) { throw "x64 TSF component missing from publish output." }
-          if (!(Test-Path "artifacts/Tsf/x86/PersianVoiceTypingTsf.dll")) { throw "x86 TSF component missing from publish output." }
-          if (!(Test-Path "artifacts/Install-Tsf.ps1")) { throw "TSF installer script missing." }
-          Get-ChildItem $root -Recurse | Measure-Object -Property Length -Sum | Format-List
+          $root = "artifacts/portable"
+          $required = @(
+            "$root/PersianVoiceTyping.exe",
+            "$root/TinyASR/web/index.html",
+            "$root/TinyASR/models/fa.tzf.gz",
+            "$root/TinyASR/models/silero_vad.onnx.gz",
+            "$root/Tsf/x64/PersianVoiceTypingTsf.dll",
+            "$root/Tsf/x86/PersianVoiceTypingTsf.dll",
+            "$root/Install-Tsf.ps1",
+            "$root/Uninstall-Tsf.ps1"
+          )
+          foreach ($file in $required) {
+            if (!(Test-Path $file)) { throw "Portable package is missing: $file" }
+          }
+          $size = (Get-ChildItem $root -Recurse -File | Measure-Object Length -Sum).Sum
+          Write-Host "Portable package payload: $size bytes"
+          Compress-Archive -Path "$root/*" -DestinationPath "artifacts/PersianVoiceTyping-Portable-win-x64.zip" -CompressionLevel Optimal -Force
+          if (!(Test-Path "artifacts/PersianVoiceTyping-Portable-win-x64.zip")) { throw "Portable ZIP was not created." }
+          Write-Host "Portable ZIP size: $((Get-Item 'artifacts/PersianVoiceTyping-Portable-win-x64.zip').Length) bytes"
 
-      - name: Install Inno Setup
-        shell: pwsh
-        run: choco install innosetup --yes --no-progress
-
-      - name: Compile Windows installer
-        shell: pwsh
-        run: |
-          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6/ISCC.exe"
-          if (!(Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
-          & $iscc /Qp installer/PersianVoiceTyping.iss
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed (exit code $LASTEXITCODE)." }
-          $setup = "installer-output/PersianVoiceTyping-Setup.exe"
-          if (!(Test-Path $setup)) { throw "Installer executable was not generated." }
-          Copy-Item $setup artifacts/
-
-      - name: Upload executable and offline engine
+      - name: Upload portable package only
         uses: actions/upload-artifact@v4
         with:
-          name: PersianVoiceTyping-Offline-win-x64
-          path: artifacts/
+          name: PersianVoiceTyping-Portable-win-x64
+          path: artifacts/PersianVoiceTyping-Portable-win-x64.zip
           if-no-files-found: error
           retention-days: 30
