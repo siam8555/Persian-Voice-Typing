@@ -83,7 +83,13 @@ internal static class Program
             }
             catch (Exception ex)
             {
-                try { File.WriteAllText(resultPath, "FAIL: " + ex); } catch { }
+                try
+                {
+                    var nativeLog = Path.Combine(Path.GetTempPath(), "PersianVoiceTyping-TsfRegister-" + Environment.ProcessId + ".log");
+                    var details = File.Exists(nativeLog) ? Environment.NewLine + File.ReadAllText(nativeLog) : Environment.NewLine + "Native TSF log not found: " + nativeLog;
+                    File.WriteAllText(resultPath, "FAIL: " + ex + details);
+                }
+                catch { }
                 app.Shutdown(1);
             }
         };
