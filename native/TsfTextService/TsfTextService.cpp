@@ -213,6 +213,10 @@ class PersianTextService final : public ITfTextInputProcessor {
             DWORD readyWritten = 0;
             if (!WriteFile(pipe, ready, sizeof(ready) - 1, &readyWritten, nullptr))
                 LogRegistrationResult("TSF pipe ready handshake", HRESULT_FROM_WIN32(GetLastError()));
+            else if (readyWritten != sizeof(ready) - 1)
+                LogRegistrationResult("TSF pipe READY short write", HRESULT_FROM_WIN32(ERROR_WRITE_FAULT));
+            else
+                LogRegistrationResult("TSF pipe READY handshake sent", S_OK);
             std::string pending;
             char buffer[2048];
             while (running_) {
