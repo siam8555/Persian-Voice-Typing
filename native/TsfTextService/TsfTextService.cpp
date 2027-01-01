@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <utility>
 #include <cwchar>
+#include <cstdio>
 #include <new>
 #include <string>
 #include <thread>
