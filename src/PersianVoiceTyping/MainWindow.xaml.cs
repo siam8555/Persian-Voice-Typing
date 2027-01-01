@@ -202,7 +202,7 @@ public partial class MainWindow : Window
             using var process = Process.Start(start) ?? throw new InvalidOperationException("اجرای نصب‌کننده TSF ناموفق بود.");
             await process.WaitForExitAsync();
             if (process.ExitCode != 0 || !File.Exists(TsfInstallMarker))
-                throw new InvalidOperationException("ثبت سرویس TSF کامل نشد. کد خروج نصب‌کننده: " + process.ExitCode);
+                throw new InvalidOperationException("ثبت سرویس TSF کامل نشد. کد خروج: " + process.ExitCode + "\\nگزارش جزئیات: " + Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PersianVoiceTyping", "Logs", "tsf-install.log"));
             if (File.Exists(TsfDeclinedMarker)) File.Delete(TsfDeclinedMarker);
             StatusText.Text = "سرویس TSF نصب شد. از نوار زبان ویندوز، صفحه‌کلید Persian Voice Typing را انتخاب کنید.";
             MessageBox.Show("سرویس تایپ ویندوز با موفقیت ثبت شد. از نوار زبان ویندوز، صفحه‌کلید «Persian Voice Typing» را انتخاب کنید. اگر در فهرست نبود، یک‌بار از حساب ویندوز خارج شوید و دوباره وارد شوید.", "نصب TSF", MessageBoxButton.OK, MessageBoxImage.Information);
