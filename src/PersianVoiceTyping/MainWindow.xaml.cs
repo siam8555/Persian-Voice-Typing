@@ -81,9 +81,20 @@ public partial class MainWindow : Window
                 {
                     using var message = System.Text.Json.JsonDocument.Parse(args.WebMessageAsJson);
                     var root = message.RootElement;
-                    if (root.TryGetProperty("type", out var type) && type.GetString() == "committed" &&
-                        root.TryGetProperty("text", out var textValue))
-                        HandleCommittedText(textValue.GetString() ?? "");
+                    if (!root.TryGetProperty("type", out var type)) return;
+                    var kind = type.GetString();
+                    if (kind == "live" &&
+                        root.TryGetProperty("text", out var liveValue))
+                    {
+                        var liveText = liveValue.GetString() ?? "";
+                        var committedText = root.TryGetProperty("committed", out var committedValue)
+                            ? committedValue.GetString() ?? "" : "";
+                        HandleLiveText(liveText, committedText);
+                    }
+                    else if (kind == "model-ready")
+                    {
+                        StatusText.Text = "مدل فارسی آماده است؛ برای شروع دیکته در برنامه مقصد Ctrl+Space را بزنید.";
+                    }
                 }
                 catch (Exception ex) { StatusText.Text = "خطا در دریافت رویداد موتور: " + ex.Message; }
             };
@@ -96,22 +107,37 @@ public partial class MainWindow : Window
                     return;
                 }
 
-                // Observe only TinyASR's frozen/committed span. Partial words remain inside
-                // its open/tail spans and are deliberately not sent to the text input layer.
+                // TinyASR renders three streams in #out: frozen words, revisable open words,
+                // and the current tail hypothesis. Forward all three for a genuinely live preview;
+                // only the frozen prefix is eligible for permanent insertion.
                 await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
                   const out = document.getElementById('out');
+                  const status = document.getElementById('status');
                   if (!out || window.__pvtObserverInstalled) return;
                   window.__pvtObserverInstalled = true;
-                  let last = '';
+                  let lastLive = '', lastCommitted = '', preloadStarted = false;
+                  const read = el => el && !el.classList.contains('empty') ? (el.innerText || el.textContent || '') : '';
                   const send = () => {
-                    const frozen = out.children[0];
-                    const text = frozen && !frozen.classList.contains('empty') ? (frozen.innerText || '') : '';
-                    if (text !== last) {
-                      last = text;
-                      window.chrome.webview.postMessage({type:'committed', text});
+                    const frozen = read(out.children[0]);
+                    const open = read(out.children[1]);
+                    const tail = read(out.children[2]);
+                    const live = frozen + open + tail;
+                    if (live !== lastLive || frozen !== lastCommitted) {
+                      lastLive = live; lastCommitted = frozen;
+                      window.chrome.webview.postMessage({type:'live', text:live, committed:frozen});
                     }
                   };
                   new MutationObserver(send).observe(out, {subtree:true, childList:true, characterData:true});
+                  if (status) new MutationObserver(() => {
+                    if (!preloadStarted && /^Ready/.test(status.textContent.trim()) &&
+                        typeof getModel === 'function') {
+                      preloadStarted = true;
+                      const model = document.getElementById('model');
+                      const opt = model && [...model.options].find(o => /Persian/i.test(o.text));
+                      if (opt) getModel(+opt.value).then(() =>
+                        window.chrome.webview.postMessage({type:'model-ready'}));
+                    }
+                  }).observe(status, {childList:true, characterData:true, subtree:true});
                   send();
                 })();");
                 StatusText.Text = "موتور آفلاین TinyASR آماده است. برای شروع، در پنجره مقصد Ctrl+Space را بزنید.";
@@ -198,12 +224,14 @@ public partial class MainWindow : Window
         catch (Exception ex) { StatusText.Text = "شروع ضبط ناموفق بود: " + ex.Message; }
     }
 
-    private void HandleCommittedText(string stable)
+    private void HandleLiveText(string live, string stable)
     {
-        _lastText = stable;
-        TranscriptBox.Text = stable;
+        _lastText = live;
+        TranscriptBox.Text = live;
         TranscriptBox.ScrollToEnd();
 
+        // Keep external insertion restricted to TinyASR's frozen prefix. Open/tail
+        // hypotheses are revised by the recognizer and must not be appended as final text.
         if (string.IsNullOrEmpty(stable)) return;
         if (stable.StartsWith(_insertedStableText, StringComparison.Ordinal))
         {
