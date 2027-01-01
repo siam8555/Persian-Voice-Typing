@@ -5,6 +5,8 @@
 #include <oleauto.h>
 #include <atomic>
 #include <algorithm>
+#include <utility>
+#include <cwchar>
 #include <new>
 #include <string>
 #include <thread>
@@ -223,6 +225,16 @@ public:
     STDMETHODIMP LockServer(BOOL lock) override { if (lock) ++g_locks; else --g_locks; return S_OK; }
 };
 
+class ScopedComInit {
+    HRESULT result_;
+    bool uninitialize_;
+public:
+    ScopedComInit() : result_(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)),
+        uninitialize_(SUCCEEDED(result_)) {}
+    ~ScopedComInit() { if (uninitialize_) CoUninitialize(); }
+    HRESULT Result() const { return result_ == RPC_E_CHANGED_MODE ? S_OK : result_; }
+};
+
 static HRESULT SetStringValue(HKEY root, const std::wstring& subkey, const wchar_t* name, const std::wstring& value) {
     HKEY key = nullptr;
     LONG rc = RegCreateKeyExW(root, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
@@ -243,6 +255,8 @@ STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {
 }
 
 STDAPI DllRegisterServer() {
+    ScopedComInit com;
+    if (FAILED(com.Result())) return com.Result();
     wchar_t module[MAX_PATH]{};
     if (!GetModuleFileNameW(g_instance, module, MAX_PATH)) return HRESULT_FROM_WIN32(GetLastError());
     wchar_t guid[64]{};
@@ -284,6 +298,8 @@ STDAPI DllRegisterServer() {
 }
 
 STDAPI DllUnregisterServer() {
+    ScopedComInit com;
+    if (FAILED(com.Result())) return com.Result();
     wchar_t guid[64]{}; StringFromGUID2(CLSID_PersianVoiceTyping, guid, 64);
     std::wstring key = L"Software\\Classes\\CLSID\\" + std::wstring(guid);
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, key.c_str());
