@@ -60,9 +60,11 @@ public:
         HRESULT hr = context_->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&insert));
         LogRegistrationResult("QueryInterface ITfInsertAtSelection", hr);
         if (SUCCEEDED(hr) && insert) {
-            hr = insert->InsertTextAtSelection(cookie, TF_IAS_NOQUERY,
-                text_.c_str(), static_cast<LONG>(text_.size()), nullptr);
+            ITfRange* insertedRange = nullptr;
+            hr = insert->InsertTextAtSelection(cookie, 0,
+                text_.c_str(), static_cast<LONG>(text_.size()), &insertedRange);
             LogRegistrationResult("InsertTextAtSelection", hr);
+            if (insertedRange) insertedRange->Release();
             insert->Release();
         }
         return hr;
