@@ -1,8 +1,11 @@
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
 #include <msctf.h>
 #include <oleauto.h>
 #include <atomic>
+#include <algorithm>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -120,7 +123,7 @@ class PersianTextService final : public ITfTextInputProcessor {
                 if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) break;
                 if (available == 0) { Sleep(20); continue; }
                 DWORD read = 0;
-                if (!ReadFile(pipe, buffer, min<DWORD>(available, sizeof(buffer)), &read, nullptr) || read == 0) break;
+                if (!ReadFile(pipe, buffer, std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))), &read, nullptr) || read == 0) break;
                 pending.append(buffer, read);
                 size_t newline;
                 while ((newline = pending.find('\n')) != std::string::npos) {
