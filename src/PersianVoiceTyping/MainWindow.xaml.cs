@@ -24,6 +24,8 @@ public partial class MainWindow : Window
     private bool _ready, _recording, _closing;
     private string _lastText = "";
     private string _insertedStableText = "";
+    private string _lastSentLiveText = "";
+    private TaskCompletionSource<bool>? _dictationStopped;
     private IntPtr _targetWindow = IntPtr.Zero;
     private uint _targetProcessId;
     private uint _targetThreadId;
@@ -43,6 +45,14 @@ public partial class MainWindow : Window
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct GUITHREADINFO
+    {
+        public uint cbSize, flags;
+        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public RECT rcCaret;
+    }
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO info);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct INPUT { public uint type; public InputUnion U; }
@@ -87,6 +97,38 @@ public partial class MainWindow : Window
             // microphone access and model fetches work without contacting the Internet.
             TinyAsrView.CoreWebView2.SetVirtualHostNameToFolderMapping(
                 "tinyasr.local", tinyAsrRoot, CoreWebView2HostResourceAccessKind.Allow);
+            // TinyASR can use its multi-threaded WebAssembly build only in an
+            // isolated origin. Serve bundled same-origin assets with COOP/COEP.
+            TinyAsrView.CoreWebView2.AddWebResourceRequestedFilter(
+                "https://tinyasr.local/*", CoreWebView2WebResourceContext.All);
+            TinyAsrView.CoreWebView2.WebResourceRequested += (_, args) =>
+            {
+                try
+                {
+                    var uri = new Uri(args.Request.Uri);
+                    var relative = Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'))
+                        .Replace('/', Path.DirectorySeparatorChar);
+                    var rootPath = Path.GetFullPath(tinyAsrRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    var filePath = Path.GetFullPath(Path.Combine(tinyAsrRoot, relative));
+                    if (!filePath.StartsWith(rootPath, StringComparison.OrdinalIgnoreCase) || !File.Exists(filePath)) return;
+                    var mime = Path.GetExtension(filePath).ToLowerInvariant() switch
+                    {
+                        ".html" => "text/html; charset=utf-8",
+                        ".js" => "text/javascript; charset=utf-8",
+                        ".wasm" => "application/wasm",
+                        ".gz" => "application/gzip",
+                        ".css" => "text/css; charset=utf-8",
+                        _ => "application/octet-stream"
+                    };
+                    var headers = "Content-Type: " + mime + "\r\n" +
+                        "Cross-Origin-Opener-Policy: same-origin\r\n" +
+                        "Cross-Origin-Embedder-Policy: require-corp\r\n" +
+                        "Cross-Origin-Resource-Policy: same-origin\r\n";
+                    args.Response = TinyAsrView.CoreWebView2.Environment.CreateWebResourceResponse(
+                        new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read), 200, "OK", headers);
+                }
+                catch (Exception ex) { Debug.WriteLine("TinyASR resource response: " + ex); }
+            };
             TinyAsrView.CoreWebView2.WebMessageReceived += (_, args) =>
             {
                 try
@@ -110,7 +152,12 @@ public partial class MainWindow : Window
                     else if (kind == "model-ready")
                     {
                         _ready = true;
-                        StatusText.Text = "مدل فارسی آماده است؛ برای شروع دیکته در برنامه مقصد Ctrl+Space را بزنید.";
+                        var threads = root.TryGetProperty("threads", out var threadValue) ? threadValue.GetInt32() : 1;
+                        StatusText.Text = "مدل فارسی آماده است (" + threads + " رشته پردازشی)؛ برای شروع دیکته Ctrl+Space را بزنید.";
+                    }
+                    else if (kind == "dictation-stopped")
+                    {
+                        _dictationStopped?.TrySetResult(true);
                     }
                     else if (kind == "model-error")
                     {
@@ -134,39 +181,55 @@ public partial class MainWindow : Window
                 // and the current tail hypothesis. Forward all three for a genuinely live preview;
                 // only the frozen prefix is eligible for permanent insertion.
                 await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
-                  const out = document.getElementById('out');
-                  const status = document.getElementById('status');
-                  if (!out || window.__pvtObserverInstalled) return;
-                  window.__pvtObserverInstalled = true;
-                  let lastLive = '', lastCommitted = '', preloadStarted = false;
+                  if (window.__pvtBootTimer || window.__pvtObserverInstalled) return;
+                  let lastLive = '', lastCommitted = '', preloadStarted = false, attempts = 0, engineThreads = 1;
+                  const post = message => window.chrome.webview.postMessage(message);
                   const read = el => el && !el.classList.contains('empty') ? (el.innerText || el.textContent || '') : '';
-                  const send = () => {
-                    const frozen = read(out.children[0]);
-                    const open = read(out.children[1]);
-                    const tail = read(out.children[2]);
-                    const live = frozen + open + tail;
-                    if (live !== lastLive || frozen !== lastCommitted) {
-                      lastLive = live; lastCommitted = frozen;
-                      window.chrome.webview.postMessage({type:'live', text:live, committed:frozen});
-                    }
-                  };
-                  const preload = () => {
-                    if (preloadStarted || !status || !/^Ready/.test(status.textContent.trim()) ||
-                        typeof getModel !== 'function') return;
+                  const attach = () => {
+                    const out = document.getElementById('out');
+                    const status = document.getElementById('status');
                     const model = document.getElementById('model');
-                    const opt = model && [...model.options].find(o => /Persian/i.test(o.text));
-                    if (!opt) return;
-                    preloadStarted = true;
-                    window.chrome.webview.postMessage({type:'engine-ready'});
-                    getModel(+opt.value).then(() =>
-                      window.chrome.webview.postMessage({type:'model-ready'}))
-                      .catch(err => window.chrome.webview.postMessage({type:'model-error', error:String(err)}));
+                    if (!out || !status || !model || typeof getModel !== 'function') return false;
+                    window.__pvtObserverInstalled = true;
+                    const send = () => {
+                      const frozen = read(out.children[0]);
+                      const live = out.querySelector('.empty') ? '' : (out.innerText || out.textContent || '');
+                      if (live !== lastLive || frozen !== lastCommitted) {
+                        lastLive = live; lastCommitted = frozen;
+                        post({type:'live', text:live, committed:frozen});
+                      }
+                    };
+                    const preload = () => {
+                      if (preloadStarted || !/^Ready/.test((status.textContent || '').trim())) return;
+                      const readyMatch = (status.textContent || '').match(/^Ready(?: \((\d+) threads\))?/);
+                      engineThreads = readyMatch ? Number(readyMatch[1] || 1) : 1;
+                      if (!window.__pvtWorkerHooks && typeof worker !== 'undefined' && worker) {
+                        window.__pvtWorkerHooks = true;
+                        worker.addEventListener('message', ev => {
+                          if (ev.data?.type === 'stopped') post({type:'dictation-stopped'});
+                        });
+                      }
+                      const opt = [...model.options].find(o => /Persian/i.test(o.text));
+                      if (!opt) return;
+                      preloadStarted = true;
+                      post({type:'engine-ready'});
+                      Promise.resolve().then(() => getModel(+opt.value)).then(() => {
+                        post({type:'model-ready', threads:engineThreads, isolated:!!window.crossOriginIsolated});
+                      }).catch(err => post({type:'model-error', error:String(err && (err.stack || err.message) || err)}));
+                    };
+                    new MutationObserver(send).observe(out, {subtree:true, childList:true, characterData:true});
+                    new MutationObserver(preload).observe(status, {childList:true, characterData:true, subtree:true});
+                    preload();
+                    send();
+                    return true;
                   };
-                  new MutationObserver(send).observe(out, {subtree:true, childList:true, characterData:true});
-                  if (status) new MutationObserver(preload).observe(status, {childList:true, characterData:true, subtree:true});
-                  // The engine can finish booting before this observer is attached. Check its current state too.
-                  preload();
-                  send();
+                  window.__pvtBootTimer = setInterval(() => {
+                    attempts++;
+                    if (attach()) { clearInterval(window.__pvtBootTimer); window.__pvtBootTimer = null; return; }
+                    if (attempts === 200) post({type:'model-error', error:'TinyASR page controls did not appear (out/status/model/getModel missing).'});
+                    if (attempts > 240) { clearInterval(window.__pvtBootTimer); window.__pvtBootTimer = null; }
+                  }, 250);
+                  attach();
                 })();");
                 StatusText.Text = "موتور تشخیص گفتار راه‌اندازی شد؛ در حال بارگذاری مدل فارسی…";
             };
@@ -262,10 +325,18 @@ public partial class MainWindow : Window
         if (!_ready) { StatusText.Text = "TinyASR هنوز آماده نیست."; return; }
         if (_recording) { await StopDictationAsync(true); return; }
 
-        // Capture the foreground application before any asynchronous WebView work.
+        // Resolve the actual focused child control, not just the top-level window.
+        // Office can host the active text client in a child HWND/thread.
         _targetWindow = GetForegroundWindow();
-        _targetThreadId = GetWindowThreadProcessId(_targetWindow, out _targetProcessId);
-        if (_targetWindow == _appWindow || _targetWindow == IntPtr.Zero)
+        var foregroundThread = GetWindowThreadProcessId(_targetWindow, out _targetProcessId);
+        var focusInfo = new GUITHREADINFO { cbSize = (uint)Marshal.SizeOf<GUITHREADINFO>() };
+        if (foregroundThread != 0 && GetGUIThreadInfo(foregroundThread, ref focusInfo) && focusInfo.hwndFocus != IntPtr.Zero)
+        {
+            _targetWindow = focusInfo.hwndFocus;
+            _targetThreadId = GetWindowThreadProcessId(_targetWindow, out _targetProcessId);
+        }
+        else _targetThreadId = foregroundThread;
+        if (_targetWindow == IntPtr.Zero || _targetProcessId == (uint)Environment.ProcessId)
         {
             StatusText.Text = "ابتدا در برنامه مقصد روی محل تایپ کلیک کنید و سپس Ctrl+Space را بزنید.";
             return;
@@ -275,6 +346,8 @@ public partial class MainWindow : Window
             // Keep the global-hotkey path short: select the configured language and
             // activate the microphone in one WebView round-trip. The previous fixed
             // 600 ms delay made every start feel sluggish.
+            _lastSentLiveText = "";
+            QueueTsfCommand("B");
             var startResult = await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
               const model = document.getElementById('model');
               if (!model) return 'no-model-control';
@@ -284,6 +357,11 @@ public partial class MainWindow : Window
               model.dispatchEvent(new Event('change', {bubbles:true}));
               const lang = document.getElementById('lang');
               if (lang) { lang.value = 'fa'; lang.dispatchEvent(new Event('change', {bubbles:true})); }
+              // Start each dictation as a fresh session. TinyASR otherwise keeps
+              // earlier paragraphs in #out, and the host would resend their frozen
+              // prefix when _insertedStableText is reset for the new target field.
+              const clear = document.getElementById('clear');
+              if (clear && !clear.disabled) clear.click();
               const mic = document.getElementById('mic');
               if (!mic) return 'no-microphone-control';
               mic.click();
@@ -291,6 +369,7 @@ public partial class MainWindow : Window
             })();");
             if (!startResult.Contains("started", StringComparison.OrdinalIgnoreCase))
             {
+                QueueTsfCommand("E");
                 StatusText.Text = "شروع ضبط انجام نشد: " + startResult;
                 return;
             }
@@ -298,9 +377,14 @@ public partial class MainWindow : Window
             _lastText = "";
             _insertedStableText = "";
             StartButton.Content = "توقف و درج متن";
-            StatusText.Text = "در حال گوش‌دادن... متن تأییدشده به‌صورت تدریجی در برنامه مقصد درج می‌شود.";
+            StatusText.Text = "در حال گوش‌دادن... متن زنده در برنامه مقصد درج و در صورت نیاز اصلاح می‌شود.";
         }
-        catch (Exception ex) { StatusText.Text = "شروع ضبط ناموفق بود: " + ex.Message; }
+        catch (Exception ex)
+        {
+            _recording = false;
+            QueueTsfCommand("E");
+            StatusText.Text = "شروع ضبط ناموفق بود: " + ex.Message;
+        }
     }
 
     private void HandleLiveText(string live, string stable)
@@ -309,32 +393,26 @@ public partial class MainWindow : Window
         TranscriptBox.Text = live;
         TranscriptBox.ScrollToEnd();
 
-        // Keep external insertion restricted to TinyASR's frozen prefix. Open/tail
-        // hypotheses are revised by the recognizer and must not be appended as final text.
-        if (string.IsNullOrEmpty(stable)) return;
-        if (stable.StartsWith(_insertedStableText, StringComparison.Ordinal))
+        // Send the full current hypothesis. TSF replaces only the range created
+        // by this dictation session, so revised partial words appear immediately
+        // without duplicating prior text or disturbing text outside that range.
+        if (_recording && _targetWindow != IntPtr.Zero && !string.IsNullOrEmpty(live) &&
+            !string.Equals(live, _lastSentLiveText, StringComparison.Ordinal))
         {
-            var delta = stable.Substring(_insertedStableText.Length);
-            if (!string.IsNullOrEmpty(delta) && _targetWindow != IntPtr.Zero)
-            {
-                _ = SendTextToTsfAsync(delta);
-                _insertedStableText = stable;
-            }
-        }
-        else if (!string.IsNullOrEmpty(_insertedStableText))
-        {
-            StatusText.Text = "هشدار: موتور متن تأییدشده قبلی را اصلاح کرد؛ برای جلوگیری از متن تکراری، درج زنده متوقف شد.";
-            _recording = false;
-            StartButton.Content = "شروع دیکته";
+            QueueTsfCommand("U" + live.Replace("\r", "").Replace("\n", " "));
+            _lastSentLiveText = live;
         }
     }
 
     private async Task StopDictationAsync(bool insertText)
     {
+        _dictationStopped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         try { await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('mic')?.click();"); } catch { }
-        _recording = false;
         StartButton.Content = "شروع دیکته";
-        await Task.Delay(150);
+        try { await _dictationStopped.Task.WaitAsync(TimeSpan.FromSeconds(2)); } catch (TimeoutException) { }
+        _recording = false;
+        QueueTsfCommand("E");
+        _dictationStopped = null;
         // TinyASR sends its final committed events through WebMessageReceived on stop.
         // The transcript shown in the app is the committed text received from that stream.
         StatusText.Text = insertText
@@ -358,9 +436,40 @@ public partial class MainWindow : Window
             NamedPipeServerStream? pipe = null;
             try
             {
-                pipe = new NamedPipeServerStream(pipeName, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
+                pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                     PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                await pipe.WaitForConnectionAsync(token).ConfigureAwait(false);
+                try
+                {
+                    await pipe.WaitForConnectionAsync(token).WaitAsync(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    if (_recording)
+                        await Dispatcher.InvokeAsync(() => StatusText.Text = "سرویس TSF در پنجره مقصد فعال نیست؛ در همان برنامه با Win+Space گزینه Persian Voice Typing را انتخاب کن.");
+                    continue;
+                }
+                // Read the complete READY line; a pipe read may return partial data.
+                var helloBuffer = new byte[32];
+                var helloTextBuilder = new StringBuilder();
+                using (var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    handshakeCts.CancelAfter(TimeSpan.FromSeconds(10));
+                    while (!helloTextBuilder.ToString().Contains("\n", StringComparison.Ordinal))
+                    {
+                        int helloCount = await pipe.ReadAsync(helloBuffer.AsMemory(), handshakeCts.Token)
+                            .ConfigureAwait(false);
+                        if (helloCount == 0)
+                            throw new IOException("TSF pipe closed before READY handshake.");
+                        helloTextBuilder.Append(Encoding.ASCII.GetString(helloBuffer, 0, helloCount));
+                        if (helloTextBuilder.Length > 128)
+                            throw new IOException("TSF READY handshake exceeded 128 bytes.");
+                    }
+                }
+                var helloText = helloTextBuilder.ToString();
+                if (!helloText.StartsWith("READY\n", StringComparison.Ordinal))
+                    throw new IOException("Unexpected TSF handshake: " + helloText.Replace("\r", "\\r").Replace("\n", "\\n"));
+                if (_recording)
+                    await Dispatcher.InvokeAsync(() => StatusText.Text = "سرویس TSF در برنامه مقصد فعال است؛ دیکته زنده در حال درج است.");
                 while (pipe.IsConnected && !token.IsCancellationRequested)
                 {
                     if (queue.TryDequeue(out var text))
@@ -371,29 +480,50 @@ public partial class MainWindow : Window
                     }
                     else
                     {
-                        await pipe.WriteAsync(new byte[] { 10 }, token).ConfigureAwait(false);
-                        await pipe.FlushAsync(token).ConfigureAwait(false);
-                        await Task.Delay(500, token).ConfigureAwait(false);
+                        await Task.Delay(10, token).ConfigureAwait(false);
                     }
                 }
             }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { if (token.IsCancellationRequested) break; }
-            catch (IOException) { }
-            catch (Exception ex) { await Dispatcher.InvokeAsync(() => StatusText.Text = "ارتباط سرویس TSF قطع شد: " + ex.Message); }
+            catch (IOException ex)
+            {
+                await LogTsfDiagnosticAsync(processId, threadId, "IO", ex);
+            }
+            catch (Exception ex)
+            {
+                await LogTsfDiagnosticAsync(processId, threadId, "UNEXPECTED", ex);
+                await Dispatcher.InvokeAsync(() => StatusText.Text =
+                    "ارتباط سرویس TSF قطع شد: " + ex.GetType().Name + ": " + ex.Message);
+            }
             finally { pipe?.Dispose(); }
         }
         _tsfPipeTasks.TryRemove(key, out _);
     }
 
-    private Task SendTextToTsfAsync(string text)
+    private static async Task LogTsfDiagnosticAsync(uint processId, uint threadId, string category, Exception ex)
     {
-        if (_targetProcessId == 0 || _targetThreadId == 0 || string.IsNullOrEmpty(text)) return Task.CompletedTask;
+        try
+        {
+            var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PersianVoiceTyping", "Logs");
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, "tsf-pipe.log");
+            var entry = $"[{DateTime.Now:O}] {category} targetPid={processId} targetTid={threadId} " +
+                $"type={ex.GetType().FullName} hresult=0x{ex.HResult:X8} message={ex.Message}{Environment.NewLine}" +
+                ex.StackTrace + Environment.NewLine + Environment.NewLine;
+            await File.AppendAllTextAsync(path, entry).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    private void QueueTsfCommand(string command)
+    {
+        if (_targetProcessId == 0 || _targetThreadId == 0 || string.IsNullOrEmpty(command)) return;
         ulong key = ((ulong)_targetProcessId << 32) | _targetThreadId;
         var queue = _tsfPendingText.GetOrAdd(key, _ => new ConcurrentQueue<string>());
-        queue.Enqueue(text.Replace("\r", "").Replace("\n", " "));
+        queue.Enqueue(command.Replace("\r", "").Replace("\n", " "));
         EnsureTsfPipeServer(_targetProcessId, _targetThreadId);
-        return Task.CompletedTask;
     }
     private void PasteIntoTarget(string text, IntPtr target)
     {
