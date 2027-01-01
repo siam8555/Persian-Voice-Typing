@@ -9,7 +9,7 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  # CI validation exercises the single-thread WebView runtime, TSF registration, and editor insertion.
+  # CI validates COOP/COEP multi-threaded TinyASR, TSF registration, and live range replacement.
   build:
     runs-on: windows-latest
     steps:
