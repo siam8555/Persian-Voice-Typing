@@ -9,6 +9,7 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  # CI validation includes browser runtime and both TSF COM architectures.
   build:
     runs-on: windows-latest
     steps:
