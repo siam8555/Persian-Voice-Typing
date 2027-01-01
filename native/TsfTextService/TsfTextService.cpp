@@ -279,6 +279,13 @@ STDAPI DllUnregisterServer() {
     wchar_t guid[64]{}; StringFromGUID2(CLSID_PersianVoiceTyping, guid, 64);
     std::wstring key = L"Software\\Classes\\CLSID\\" + std::wstring(guid);
     RegDeleteTreeW(HKEY_CURRENT_USER, key.c_str());
+    ITfCategoryMgr* categories = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
+        IID_ITfCategoryMgr, reinterpret_cast<void**>(&categories))) && categories) {
+        categories->UnregisterCategory(CLSID_PersianVoiceTyping, GUID_TFCAT_TIP_KEYBOARD,
+            CLSID_PersianVoiceTyping);
+        categories->Release();
+    }
     ITfInputProcessorProfiles* profiles = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
         IID_ITfInputProcessorProfiles, reinterpret_cast<void**>(&profiles))) && profiles) {
