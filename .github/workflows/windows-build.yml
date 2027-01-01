@@ -29,7 +29,7 @@ jobs:
         run: |
           $source = Get-Content "src/PersianVoiceTyping/MainWindow.xaml.cs" -Raw
           if ($source -notmatch "SendInput") { throw "Stable SendInput output path is missing." }
-          if ($source -notmatch "PasteIntoTarget\\(delta") { throw "Committed-text insertion path is missing." }
+          if ($source -notmatch "PasteIntoTarget(delta") { throw "Committed-text insertion path is missing." }
           if ($source -match "QueueTsfCommand|TsfPipeServerLoopAsync") { throw "TSF-only output path unexpectedly exists in recovery build." }
           Write-Host "PASS: external output uses the pre-TSF Unicode SendInput path."
 
