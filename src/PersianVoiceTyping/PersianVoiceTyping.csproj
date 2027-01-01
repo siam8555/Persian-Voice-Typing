@@ -15,5 +15,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
     <Content Include="TinyASR\\**\\*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Tsf\\**\\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
