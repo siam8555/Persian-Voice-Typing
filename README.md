@@ -13,7 +13,7 @@ Offline Persian/English speech-to-text for Windows. The application uses TinyASR
 
 ## First-run installation and Windows permissions
 
-On first launch, the application asks whether to install the TSF component. If accepted, Windows displays a UAC elevation prompt because TSF registration and COM class registration are machine-wide. The installer places the native components under Program Files and registers both architectures.
+The Windows Setup installer requests administrator approval through the standard UAC prompt during installation, then places the native components under Program Files and registers both architectures. If using the portable build instead, the app asks for consent on first launch and then requests UAC approval. TSF registration is machine-wide; it is not a blanket permission to control other applications.
 
 This is not a blanket permission to control every application. The TSF service inserts text into the active TSF document context. Applications using non-TSF/custom text controls may not accept TSF insertion. Windows integrity-level restrictions can also prevent interaction with elevated applications when the voice-typing app is not elevated.
 
