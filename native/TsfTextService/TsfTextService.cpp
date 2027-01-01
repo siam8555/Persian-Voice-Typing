@@ -28,9 +28,16 @@ static std::atomic<long> g_locks{ 0 };
 class InsertSession final : public ITfEditSession {
     std::atomic<ULONG> refs_{ 1 };
     std::wstring text_;
+    ITfContext* context_ = nullptr;
 public:
-    explicit InsertSession(std::wstring text) : text_(std::move(text)) { ++g_objects; }
-    ~InsertSession() { --g_objects; }
+    InsertSession(ITfContext* context, std::wstring text) : text_(std::move(text)), context_(context) {
+        if (context_) context_->AddRef();
+        ++g_objects;
+    }
+    ~InsertSession() {
+        if (context_) context_->Release();
+        --g_objects;
+    }
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
@@ -42,10 +49,10 @@ public:
     STDMETHODIMP_(ULONG) Release() override {
         ULONG n = --refs_; if (!n) delete this; return n;
     }
-    STDMETHODIMP DoEditSession(TfEditCookie cookie, ITfContext* context) override {
-        if (!context || text_.empty()) return S_OK;
+    STDMETHODIMP DoEditSession(TfEditCookie cookie) override {
+        if (!context_ || text_.empty()) return S_OK;
         ITfInsertAtSelection* insert = nullptr;
-        HRESULT hr = context->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&insert));
+        HRESULT hr = context_->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&insert));
         if (SUCCEEDED(hr) && insert) {
             hr = insert->InsertTextAtSelection(cookie, TF_IAS_NOQUERY,
                 text_.c_str(), static_cast<LONG>(text_.size()), nullptr);
@@ -86,7 +93,7 @@ class PersianTextService final : public ITfTextInputProcessor {
         ITfContext* context = nullptr;
         hr = document->GetTop(&context);
         if (SUCCEEDED(hr) && context) {
-            InsertSession* session = new (std::nothrow) InsertSession(text);
+            InsertSession* session = new (std::nothrow) InsertSession(context, text);
             if (session) {
                 HRESULT sessionResult = S_OK;
                 context->RequestEditSession(clientId_, session,
