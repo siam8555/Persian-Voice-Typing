@@ -35,7 +35,6 @@ jobs:
           New-Item -ItemType Directory -Force src/PersianVoiceTyping/Tsf/x64, src/PersianVoiceTyping/Tsf/x86, artifacts | Out-Null
           Copy-Item native/TsfTextService/x64/Release/PersianVoiceTypingTsf.dll src/PersianVoiceTyping/Tsf/x64/
           Copy-Item native/TsfTextService/Win32/Release/PersianVoiceTypingTsf.dll src/PersianVoiceTyping/Tsf/x86/
-          Copy-Item scripts/Install-Tsf.ps1, scripts/Uninstall-Tsf.ps1 artifacts/
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
@@ -44,6 +43,10 @@ jobs:
 
       - name: Publish self-contained x64
         run: dotnet publish src/PersianVoiceTyping/PersianVoiceTyping.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts
+
+      - name: Add TSF installer scripts
+        shell: pwsh
+        run: Copy-Item scripts/Install-Tsf.ps1, scripts/Uninstall-Tsf.ps1 artifacts/
 
       - name: Verify offline runtime payload
         shell: pwsh
