@@ -64,6 +64,11 @@ jobs:
           Copy-Item native/TsfTextService/x64/Release/PersianVoiceTypingTsf.dll src/PersianVoiceTyping/Tsf/x64/
           Copy-Item native/TsfTextService/Win32/Release/PersianVoiceTypingTsf.dll src/PersianVoiceTyping/Tsf/x86/
 
+      - name: Validate x64 and x86 TSF COM registration
+        shell: pwsh
+        run: |
+          ./tests/Test-TsfRegistration.ps1
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
