@@ -53,12 +53,14 @@ public:
         ULONG n = --refs_; if (!n) delete this; return n;
     }
     STDMETHODIMP DoEditSession(TfEditCookie cookie) override {
-        if (!context_ || text_.empty()) return S_OK;
+        if (!context_ || text_.empty()) { LogRegistrationResult("DoEditSession empty context/text", E_POINTER); return S_OK; }
         ITfInsertAtSelection* insert = nullptr;
         HRESULT hr = context_->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&insert));
+        LogRegistrationResult("QueryInterface ITfInsertAtSelection", hr);
         if (SUCCEEDED(hr) && insert) {
             hr = insert->InsertTextAtSelection(cookie, TF_IAS_NOQUERY,
                 text_.c_str(), static_cast<LONG>(text_.size()), nullptr);
+            LogRegistrationResult("InsertTextAtSelection", hr);
             insert->Release();
         }
         return hr;
@@ -93,15 +95,18 @@ class PersianTextService final : public ITfTextInputProcessor {
         if (!threadMgr_ || text.empty()) return;
         ITfDocumentMgr* document = nullptr;
         HRESULT hr = threadMgr_->GetFocus(&document);
+        LogRegistrationResult("ITfThreadMgr::GetFocus", hr);
         if (FAILED(hr) || !document) return;
         ITfContext* context = nullptr;
         hr = document->GetTop(&context);
+        LogRegistrationResult("ITfDocumentMgr::GetTop", hr);
         if (SUCCEEDED(hr) && context) {
             InsertSession* session = new (std::nothrow) InsertSession(context, text);
             if (session) {
                 HRESULT sessionResult = S_OK;
                 context->RequestEditSession(clientId_, session,
                     TF_ES_SYNC | TF_ES_READWRITE, &sessionResult);
+                LogRegistrationResult("ITfContext::RequestEditSession result", sessionResult);
                 session->Release();
             }
             context->Release();
@@ -125,9 +130,11 @@ class PersianTextService final : public ITfTextInputProcessor {
         swprintf_s(pipeName, L"\\\\.\\pipe\\PersianVoiceTyping-Tsf-%lu-%lu", GetCurrentProcessId(), activationThreadId_);
         while (running_) {
             if (!WaitNamedPipeW(pipeName, 1000)) { Sleep(250); continue; }
+            LogRegistrationResult("TSF pipe found", S_OK);
             HANDLE pipe = CreateFileW(pipeName, GENERIC_READ, 0, nullptr, OPEN_EXISTING,
                 FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (pipe == INVALID_HANDLE_VALUE) { Sleep(250); continue; }
+            if (pipe == INVALID_HANDLE_VALUE) { LogRegistrationResult("TSF CreateFile pipe", HRESULT_FROM_WIN32(GetLastError())); Sleep(250); continue; }
+            LogRegistrationResult("TSF pipe connected", S_OK);
             std::string pending;
             char buffer[2048];
             while (running_) {
@@ -142,9 +149,13 @@ class PersianTextService final : public ITfTextInputProcessor {
                     std::string line = pending.substr(0, newline);
                     pending.erase(0, newline + 1);
                     if (!line.empty() && window_) {
+                        LogRegistrationResult("TSF pipe received line", S_OK);
                         auto* wide = new (std::nothrow) std::wstring(Utf8ToWide(line));
-                        if (wide && !PostMessageW(window_, kInsertMessage, 0, reinterpret_cast<LPARAM>(wide)))
-                            delete wide;
+                        if (wide) {
+                            BOOL posted = PostMessageW(window_, kInsertMessage, 0, reinterpret_cast<LPARAM>(wide));
+                            LogRegistrationResult("TSF PostMessage insert", posted ? S_OK : HRESULT_FROM_WIN32(GetLastError()));
+                            if (!posted) delete wide;
+                        }
                     }
                 }
             }
@@ -190,6 +201,7 @@ public:
         window_ = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0,
             HWND_MESSAGE, nullptr, g_instance, this);
         if (!window_) return HRESULT_FROM_WIN32(GetLastError());
+        LogRegistrationResult("TSF Activate created message window", S_OK);
 
         running_ = true;
         pipeThread_ = std::thread([this] { PipeLoop(); });
