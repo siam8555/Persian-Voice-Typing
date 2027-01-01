@@ -28,6 +28,8 @@ static HINSTANCE g_instance = nullptr;
 static std::atomic<long> g_objects{ 0 };
 static std::atomic<long> g_locks{ 0 };
 
+static void LogRegistrationResult(const char* stage, HRESULT hr);
+
 class InsertSession final : public ITfEditSession {
     std::atomic<ULONG> refs_{ 1 };
     std::wstring text_;
