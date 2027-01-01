@@ -257,39 +257,71 @@ STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {
     HRESULT hr = factory->QueryInterface(riid, ppv); factory->Release(); return hr;
 }
 
+static void LogRegistrationResult(const char* stage, HRESULT hr) {
+    wchar_t temp[MAX_PATH]{};
+    if (!GetTempPathW(MAX_PATH, temp)) return;
+    wchar_t path[MAX_PATH]{};
+    swprintf_s(path, L"%sPersianVoiceTyping-TsfRegister-%lu.log", temp, GetCurrentProcessId());
+    HANDLE file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    char line[256]{};
+    int length = sprintf_s(line, "%s HRESULT=0x%08lX\r\n", stage, static_cast<unsigned long>(hr));
+    DWORD written = 0;
+    if (length > 0) WriteFile(file, line, static_cast<DWORD>(length), &written, nullptr);
+    CloseHandle(file);
+}
+
 STDAPI DllRegisterServer() {
     ScopedComInit com;
-    if (FAILED(com.Result())) return com.Result();
+    HRESULT hr = com.Result();
+    LogRegistrationResult("CoInitialize", hr);
+    if (FAILED(hr)) return hr;
+
     wchar_t module[MAX_PATH]{};
-    if (!GetModuleFileNameW(g_instance, module, MAX_PATH)) return HRESULT_FROM_WIN32(GetLastError());
+    if (!GetModuleFileNameW(g_instance, module, MAX_PATH)) {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+        LogRegistrationResult("GetModuleFileName", hr);
+        return hr;
+    }
     wchar_t guid[64]{};
     StringFromGUID2(CLSID_PersianVoiceTyping, guid, 64);
     std::wstring key = L"Software\\Classes\\CLSID\\" + std::wstring(guid);
-    HRESULT hr = SetStringValue(HKEY_LOCAL_MACHINE, key, nullptr, L"Persian Voice Typing TSF");
+
+    hr = SetStringValue(HKEY_LOCAL_MACHINE, key, nullptr, L"Persian Voice Typing TSF");
+    LogRegistrationResult("Write CLSID description (HKLM)", hr);
     if (FAILED(hr)) return hr;
     hr = SetStringValue(HKEY_LOCAL_MACHINE, key + L"\\InprocServer32", nullptr, module);
+    LogRegistrationResult("Write InprocServer32 path (HKLM)", hr);
     if (FAILED(hr)) return hr;
     hr = SetStringValue(HKEY_LOCAL_MACHINE, key + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
+    LogRegistrationResult("Write ThreadingModel (HKLM)", hr);
     if (FAILED(hr)) return hr;
 
     ITfInputProcessorProfiles* profiles = nullptr;
     hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
         IID_ITfInputProcessorProfiles, reinterpret_cast<void**>(&profiles));
+    LogRegistrationResult("CoCreate ITfInputProcessorProfiles", hr);
     if (FAILED(hr) || !profiles) return FAILED(hr) ? hr : E_FAIL;
 
     hr = profiles->Register(CLSID_PersianVoiceTyping);
+    LogRegistrationResult("ITfInputProcessorProfiles::Register", hr);
     if (SUCCEEDED(hr)) {
         const wchar_t description[] = L"Persian Voice Typing";
         hr = profiles->AddLanguageProfile(CLSID_PersianVoiceTyping, 0x0429,
             GUID_PersianVoiceTyping_Profile, description,
             static_cast<ULONG>(wcslen(description)), module, static_cast<ULONG>(wcslen(module)), 0);
-        if (SUCCEEDED(hr))
+        LogRegistrationResult("AddLanguageProfile", hr);
+        if (SUCCEEDED(hr)) {
             hr = profiles->EnableLanguageProfile(CLSID_PersianVoiceTyping, 0x0429,
                 GUID_PersianVoiceTyping_Profile, TRUE);
-        // Make the new text service active immediately for the current user/session.
-        if (SUCCEEDED(hr))
+            LogRegistrationResult("EnableLanguageProfile", hr);
+        }
+        if (SUCCEEDED(hr)) {
             hr = profiles->ActivateLanguageProfile(CLSID_PersianVoiceTyping, 0x0429,
                 GUID_PersianVoiceTyping_Profile);
+            LogRegistrationResult("ActivateLanguageProfile", hr);
+        }
     }
     profiles->Release();
     if (FAILED(hr)) return hr;
@@ -297,9 +329,11 @@ STDAPI DllRegisterServer() {
     ITfCategoryMgr* categories = nullptr;
     hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
         IID_ITfCategoryMgr, reinterpret_cast<void**>(&categories));
+    LogRegistrationResult("CoCreate ITfCategoryMgr", hr);
     if (FAILED(hr) || !categories) return FAILED(hr) ? hr : E_FAIL;
     hr = categories->RegisterCategory(CLSID_PersianVoiceTyping, GUID_TFCAT_TIP_KEYBOARD,
         CLSID_PersianVoiceTyping);
+    LogRegistrationResult("RegisterCategory", hr);
     categories->Release();
     return hr;
 }
