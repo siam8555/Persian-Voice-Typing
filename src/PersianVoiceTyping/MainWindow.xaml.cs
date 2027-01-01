@@ -10,6 +10,7 @@ using System.Windows.Interop;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 using Drawing = System.Drawing;
+using MessageBox = System.Windows.MessageBox;
 
 namespace PersianVoiceTyping;
 
@@ -20,7 +21,7 @@ public partial class MainWindow : Window
     private const int WmHotkey = 0x0312;
     private HwndSource? _source;
     private Forms.NotifyIcon? _tray;
-    private bool _ready, _recording, _closing, _refreshInProgress;
+    private bool _ready, _recording, _closing;
     private string _lastText = "";
     private string _insertedStableText = "";
     private IntPtr _targetWindow = IntPtr.Zero;
@@ -28,7 +29,6 @@ public partial class MainWindow : Window
     private uint _targetThreadId;
     private IntPtr _appWindow = IntPtr.Zero;
     private CancellationTokenSource? _pipeCts;
-    private Task? _pipeServerTask;
     private readonly ConcurrentDictionary<ulong, ConcurrentQueue<string>> _tsfPendingText = new();
     private readonly ConcurrentDictionary<ulong, Task> _tsfPipeTasks = new();
 
