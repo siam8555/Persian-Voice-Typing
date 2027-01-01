@@ -211,20 +211,41 @@ class PersianTextService final : public ITfTextInputProcessor {
             LogRegistrationResult("TSF pipe connected", S_OK);
             const char ready[] = "READY\n";
             DWORD readyWritten = 0;
-            if (!WriteFile(pipe, ready, sizeof(ready) - 1, &readyWritten, nullptr))
-                LogRegistrationResult("TSF pipe ready handshake", HRESULT_FROM_WIN32(GetLastError()));
-            else if (readyWritten != sizeof(ready) - 1)
+            if (!WriteFile(pipe, ready, sizeof(ready) - 1, &readyWritten, nullptr)) {
+                const DWORD error = GetLastError();
+                LogRegistrationResult("TSF pipe READY WriteFile failed", HRESULT_FROM_WIN32(error));
+                CloseHandle(pipe);
+                Sleep(250);
+                continue;
+            }
+            else if (readyWritten != sizeof(ready) - 1) {
                 LogRegistrationResult("TSF pipe READY short write", HRESULT_FROM_WIN32(ERROR_WRITE_FAULT));
+                CloseHandle(pipe);
+                Sleep(250);
+                continue;
+            }
             else
                 LogRegistrationResult("TSF pipe READY handshake sent", S_OK);
             std::string pending;
             char buffer[2048];
             while (running_) {
                 DWORD available = 0;
-                if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) break;
+                if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) {
+                    const DWORD error = GetLastError();
+                    LogRegistrationResult("TSF pipe PeekNamedPipe failed", HRESULT_FROM_WIN32(error));
+                    break;
+                }
                 if (available == 0) { Sleep(20); continue; }
                 DWORD read = 0;
-                if (!ReadFile(pipe, buffer, std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))), &read, nullptr) || read == 0) break;
+                if (!ReadFile(pipe, buffer, std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer))), &read, nullptr)) {
+                    const DWORD error = GetLastError();
+                    LogRegistrationResult("TSF pipe ReadFile failed", HRESULT_FROM_WIN32(error));
+                    break;
+                }
+                if (read == 0) {
+                    LogRegistrationResult("TSF pipe ReadFile returned zero", HRESULT_FROM_WIN32(ERROR_BROKEN_PIPE));
+                    break;
+                }
                 pending.append(buffer, read);
                 size_t newline;
                 while ((newline = pending.find('\n')) != std::string::npos) {
@@ -246,6 +267,7 @@ class PersianTextService final : public ITfTextInputProcessor {
                     }
                 }
             }
+            LogRegistrationResult(running_ ? "TSF pipe session ended; retrying" : "TSF pipe loop stopping", S_OK);
             CloseHandle(pipe);
             Sleep(100);
         }
@@ -297,6 +319,7 @@ public:
     }
 
     STDMETHODIMP Deactivate() override {
+        LogRegistrationResult("TSF Deactivate called", S_OK);
         running_ = false;
         if (pipeThread_.joinable()) pipeThread_.join();
         if (window_) { DestroyWindow(window_); window_ = nullptr; }
@@ -367,8 +390,12 @@ static void LogRegistrationResult(const char* stage, HRESULT hr) {
     HANDLE file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return;
-    char line[256]{};
-    int length = sprintf_s(line, "%s HRESULT=0x%08lX\r\n", stage, static_cast<unsigned long>(hr));
+    char line[512]{};
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    int length = sprintf_s(line, "[%04u-%02u-%02uT%02u:%02u:%02u.%03u] pid=%lu tid=%lu %s HRESULT=0x%08lX\r\n",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
+        GetCurrentProcessId(), GetCurrentThreadId(), stage, static_cast<unsigned long>(hr));
     DWORD written = 0;
     if (length > 0) WriteFile(file, line, static_cast<DWORD>(length), &written, nullptr);
     CloseHandle(file);
