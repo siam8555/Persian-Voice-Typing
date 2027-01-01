@@ -201,7 +201,7 @@ class PersianTextService final : public ITfTextInputProcessor {
 
     void PipeLoop() {
         wchar_t pipeName[128]{};
-        swprintf_s(pipeName, L"\\\\.\\pipe\\PersianVoiceTyping-Tsf-%lu-%lu", GetCurrentProcessId(), activationThreadId_);
+        swprintf_s(pipeName, L"\\\\.\\pipe\\PersianVoiceTyping-Tsf-%lu", GetCurrentProcessId());
         while (running_) {
             if (!WaitNamedPipeW(pipeName, 1000)) { Sleep(250); continue; }
             LogRegistrationResult("TSF pipe found", S_OK);
