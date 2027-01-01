@@ -1,7 +1,7 @@
-name: Windows offline build
+name: Windows portable recovery build
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, "recovery/**" ]
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,27 +24,48 @@ jobs:
           if ((Get-Item "$bundle/models/silero_vad.onnx.gz").Length -lt 500000) { throw "VAD model download is incomplete." }
           Write-Host "Bundled TinyASR web runtime and Persian/VAD models."
 
+      - name: Verify stable external insertion path
+        shell: pwsh
+        run: |
+          $source = Get-Content "src/PersianVoiceTyping/MainWindow.xaml.cs" -Raw
+          if ($source -notmatch "SendInput") { throw "Stable SendInput output path is missing." }
+          if ($source -notmatch "PasteIntoTarget\\(delta") { throw "Committed-text insertion path is missing." }
+          if ($source -match "QueueTsfCommand|TsfPipeServerLoopAsync") { throw "TSF-only output path unexpectedly exists in recovery build." }
+          Write-Host "PASS: external output uses the pre-TSF Unicode SendInput path."
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
 
-      - name: Publish self-contained x64
-        run: dotnet publish src/PersianVoiceTyping/PersianVoiceTyping.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts
-
-      - name: Verify offline runtime payload
+      - name: Build portable self-contained x64
         shell: pwsh
         run: |
-          $root = "artifacts/TinyASR"
-          if (!(Test-Path "$root/web/index.html")) { throw "TinyASR web runtime missing from publish output." }
-          if (!(Test-Path "$root/models/fa.tzf.gz")) { throw "Persian model missing from publish output." }
-          if (!(Test-Path "$root/models/silero_vad.onnx.gz")) { throw "VAD model missing from publish output." }
-          Get-ChildItem $root -Recurse | Measure-Object -Property Length -Sum | Format-List
+          dotnet publish src/PersianVoiceTyping/PersianVoiceTyping.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts/portable
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed." }
 
-      - name: Upload executable and offline engine
+      - name: Verify and archive portable package
+        shell: pwsh
+        run: |
+          $root = "artifacts/portable"
+          $required = @(
+            "$root/PersianVoiceTyping.exe",
+            "$root/TinyASR/web/index.html",
+            "$root/TinyASR/models/fa.tzf.gz",
+            "$root/TinyASR/models/silero_vad.onnx.gz"
+          )
+          foreach ($file in $required) {
+            if (!(Test-Path $file)) { throw "Portable package is missing: $file" }
+          }
+          $size = (Get-ChildItem $root -Recurse -File | Measure-Object Length -Sum).Sum
+          Write-Host "Portable payload: $size bytes"
+          Compress-Archive -Path "$root/*" -DestinationPath "artifacts/PersianVoiceTyping-Portable-win-x64.zip" -CompressionLevel Optimal -Force
+          if (!(Test-Path "artifacts/PersianVoiceTyping-Portable-win-x64.zip")) { throw "Portable ZIP was not created." }
+
+      - name: Upload portable package only
         uses: actions/upload-artifact@v4
         with:
-          name: PersianVoiceTyping-Offline-win-x64
-          path: artifacts/
+          name: PersianVoiceTyping-Portable-win-x64
+          path: artifacts/PersianVoiceTyping-Portable-win-x64.zip
           if-no-files-found: error
           retention-days: 30
