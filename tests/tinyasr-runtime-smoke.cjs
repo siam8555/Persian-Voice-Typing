@@ -12,6 +12,9 @@ const server = http.createServer((req, res) => {
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404).end(String(err)); return; }
     res.setHeader('Content-Type', mime[path.extname(file)] || 'application/octet-stream');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.end(data);
   });
 });
@@ -36,8 +39,14 @@ const server = http.createServer((req, res) => {
     const started = Date.now();
     await page.evaluate(async i => { await getModel(i); }, modelIndex);
     const modelLoadMs = Date.now() - started;
-    const state = await page.evaluate(() => ({ loaded: Object.keys(loaded), ready, status: document.getElementById('status').textContent }));
+    const state = await page.evaluate(() => ({
+      loaded: Object.keys(loaded), ready, threads, isolated: crossOriginIsolated,
+      hardwareConcurrency: navigator.hardwareConcurrency, status: document.getElementById('status').textContent
+    }));
     if (!state.loaded.some(x => x === 'fa.tzf')) throw new Error('Persian model did not reach loaded state: ' + JSON.stringify(state));
+    if (!state.isolated) throw new Error('COOP/COEP isolation is unavailable; shared-memory WebAssembly threads cannot run: ' + JSON.stringify(state));
+    if (Math.min(4, state.hardwareConcurrency || 1) > 1 && state.threads < 2)
+      throw new Error('TinyASR did not start its multi-threaded engine: ' + JSON.stringify(state));
     const reset = await page.evaluate(() => {
       paras = [[{ text: 'PREVIOUS_SESSION_TEXT', join: false }]];
       renderFrozen();
@@ -58,7 +67,7 @@ const server = http.createServer((req, res) => {
       worker.postMessage({ type: 'audio', x: new Float32Array(16000) });
       worker.postMessage({ type: 'stop' });
     }));
-    console.log(JSON.stringify({ result: 'PASS', engineReady: true, persianModelLoaded: true, modelLoadMs, silenceSession: 'PASS', status: state.status }, null, 2));
+    console.log(JSON.stringify({ result: 'PASS', engineReady: true, persianModelLoaded: true, modelLoadMs, crossOriginIsolated: state.isolated, engineThreads: state.threads, silenceSession: 'PASS', status: state.status }, null, 2));
   } finally {
     await browser.close();
     server.close();
