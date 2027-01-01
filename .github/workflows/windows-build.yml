@@ -9,7 +9,7 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  # CI validation includes browser runtime, TSF registration, and editor insertion.
+  # CI validation exercises the single-thread WebView runtime, TSF registration, and editor insertion.
   build:
     runs-on: windows-latest
     steps:
