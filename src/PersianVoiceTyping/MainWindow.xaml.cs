@@ -3,93 +3,195 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
+using Forms = System.Windows.Forms;
+using Drawing = System.Drawing;
 
 namespace PersianVoiceTyping;
 
 public partial class MainWindow : Window
 {
     private const int HotkeyId = 0x5056;
-    private const uint ModAlt = 0x0001, ModControl = 0x0002;
-    private const uint VkSpace = 0x20;
+    private const uint ModAlt = 0x0001, ModControl = 0x0002, VkSpace = 0x20;
+    private const int WmHotkey = 0x0312;
     private const string TinyAsrUrl = "https://dkaraush.github.io/tinyasr/web/";
     private HwndSource? _source;
-    private bool _recording;
-    private string _lastTranscript = "";
-    private CoreWebView2? _web;
+    private Forms.NotifyIcon? _tray;
+    private DispatcherTimer? _pollTimer;
+    private bool _ready, _recording, _closing;
+    private string _lastText = "";
+    private IntPtr _targetWindow = IntPtr.Zero;
+    private IntPtr _appWindow = IntPtr.Zero;
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT { public uint type; public InputUnion U; }
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion { [FieldOffset(0)] public KEYBDINPUT ki; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
 
     public MainWindow()
     {
         InitializeComponent();
         Loaded += OnLoaded;
-        Closed += (_, _) =>
-        {
-            if (_source is not null) UnregisterHotKey(_source.Handle, HotkeyId);
-        };
+        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) Hide(); };
+        Closing += (_, e) => { if (!_closing) { e.Cancel = true; Hide(); } };
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        SetupTray();
+        _appWindow = new WindowInteropHelper(this).Handle;
+        _source = HwndSource.FromHwnd(_appWindow);
+        _source?.AddHook(WndProc);
+        if (!RegisterHotKey(_appWindow, HotkeyId, ModControl | ModAlt, VkSpace))
+            StatusText.Text = "ثبت میانبر ناموفق بود؛ ممکن است برنامه دیگری از آن استفاده کند.";
         try
         {
-            var handle = new WindowInteropHelper(this).Handle;
-            _source = HwndSource.FromHwnd(handle);
-            _source.AddHook(WndProc);
-            if (!RegisterHotKey(handle, HotkeyId, ModControl | ModAlt, VkSpace))
-                StatusText.Text = "ثبت میانبر ناموفق بود؛ احتمالاً برنامه دیگری از آن استفاده می‌کند.";
+            await TinyAsrView.EnsureCoreWebView2Async();
+            TinyAsrView.CoreWebView2.PermissionRequested += (_, args) =>
+            {
+                if (args.PermissionKind == CoreWebView2PermissionKind.Microphone)
+                    args.State = CoreWebView2PermissionState.Allow;
+            };
+            TinyAsrView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+            TinyAsrView.CoreWebView2.NavigationCompleted += (_, args) =>
+            {
+                _ready = args.IsSuccess;
+                StatusText.Text = _ready
+                    ? "TinyASR آماده است. میانبر Ctrl+Alt+Space را در پنجره مقصد بزنید."
+                    : "بارگذاری TinyASR ناموفق بود؛ اتصال اینترنت را بررسی کنید.";
+            };
+            TinyAsrView.Source = new Uri(TinyAsrUrl);
+            _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+            _pollTimer.Tick += async (_, _) => await RefreshTranscriptAsync();
+            _pollTimer.Start();
+        }
+        catch (Exception ex) { StatusText.Text = "خطا در راه‌اندازی WebView2: " + ex.Message; }
+    }
 
-            var environment = await CoreWebView2Environment.CreateAsync();
-            // WebView2 is initialized in a dedicated hidden control in the next integration milestone.
-            // Keep this failure explicit rather than pretending speech recognition is already connected.
-            StatusText.Text = "پوسته ویندوز آماده است. مرحله اتصال WebView2 و موتور TinyASR در حال تکمیل است.";
-        }
-        catch (Exception ex)
-        {
-            StatusText.Text = "راه‌اندازی ناموفق: " + ex.Message;
-        }
+    private void SetupTray()
+    {
+        var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add("نمایش برنامه", null, (_, _) => ShowWindow());
+        menu.Items.Add("خروج", null, (_, _) => ExitApplication());
+        _tray = new Forms.NotifyIcon { Icon = Drawing.SystemIcons.Application, Text = "تایپ صوتی فارسی", ContextMenuStrip = menu, Visible = true };
+        _tray.DoubleClick += (_, _) => ShowWindow();
+    }
+
+    private void ShowWindow() { Show(); WindowState = WindowState.Normal; Activate(); }
+
+    private void ExitApplication()
+    {
+        _closing = true;
+        if (_source is not null) UnregisterHotKey(_source.Handle, HotkeyId);
+        _pollTimer?.Stop();
+        if (_recording) _ = TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('mic')?.click();");
+        if (_tray is not null) { _tray.Visible = false; _tray.Dispose(); }
+        Close();
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        const int WmHotkey = 0x0312;
         if (msg == WmHotkey && wParam.ToInt32() == HotkeyId)
         {
-            _ = ToggleRecordingAsync();
+            _ = ToggleDictationAsync();
             handled = true;
         }
         return IntPtr.Zero;
     }
 
-    private async Task ToggleRecordingAsync()
+    private async void StartButton_Click(object sender, RoutedEventArgs e) => await ToggleDictationAsync();
+
+    private async Task ToggleDictationAsync()
     {
-        if (_web is null)
+        if (!_ready) { StatusText.Text = "TinyASR هنوز آماده نیست."; return; }
+        if (_recording) { await StopDictationAsync(true); return; }
+
+        _targetWindow = GetForegroundWindow();
+        if (_targetWindow == _appWindow) _targetWindow = IntPtr.Zero;
+        try
         {
-            StatusText.Text = "اتصال TinyASR هنوز آماده نیست؛ این میانبر پس از تکمیل موتور فعال می‌شود.";
-            return;
+            var selection = await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
+              const model = document.getElementById('model');
+              if (!model) return 'no-model-control';
+              const opt = [...model.options].find(o => /Persian/i.test(o.text));
+              if (!opt) return 'persian-model-not-found';
+              model.value = opt.value;
+              model.dispatchEvent(new Event('change', {bubbles:true}));
+              const lang = document.getElementById('lang');
+              if (lang) { lang.value = 'fa'; lang.dispatchEvent(new Event('change', {bubbles:true})); }
+              return 'selected';
+            })();");
+            await Task.Delay(600);
+            await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('mic')?.click();");
+            _recording = true;
+            _lastText = "";
+            StartButton.Content = "توقف و درج متن";
+            StatusText.Text = "در حال گوش‌دادن... برای پایان، میانبر را دوباره بزنید.";
         }
-        var script = _recording
-            ? "document.getElementById('mic')?.click();"
-            : "document.getElementById('mic')?.click();";
-        await _web.ExecuteScriptAsync(script);
-        _recording = !_recording;
-        StatusText.Text = _recording ? "در حال گوش‌دادن..." : "ضبط متوقف شد.";
+        catch (Exception ex) { StatusText.Text = "شروع ضبط ناموفق بود: " + ex.Message; }
     }
 
-    private void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    private async Task RefreshTranscriptAsync()
+    {
+        if (!_recording || TinyAsrView.CoreWebView2 is null) return;
+        try
+        {
+            var json = await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('out')?.innerText || '';");
+            var text = System.Text.Json.JsonSerializer.Deserialize<string>(json) ?? "";
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                _lastText = text.Trim();
+                TranscriptBox.Text = _lastText;
+                TranscriptBox.ScrollToEnd();
+            }
+        }
+        catch { }
+    }
+
+    private async Task StopDictationAsync(bool insertText)
+    {
+        try { await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('mic')?.click();"); } catch { }
+        _recording = false;
+        StartButton.Content = "شروع دیکته";
+        await RefreshTranscriptOnceAsync();
+        StatusText.Text = "ضبط متوقف شد." + (insertText ? " متن نهایی در حال درج است." : "");
+        if (insertText && !string.IsNullOrWhiteSpace(_lastText) && _targetWindow != IntPtr.Zero)
+            PasteIntoTarget(_lastText, _targetWindow);
+    }
+
+    private async Task RefreshTranscriptOnceAsync()
     {
         try
         {
-            var data = System.Text.Json.JsonDocument.Parse(e.WebMessageAsJson);
-            if (data.RootElement.TryGetProperty("text", out var text))
-            {
-                _lastTranscript = text.GetString() ?? "";
-                Dispatcher.Invoke(() => TranscriptBox.Text = _lastTranscript);
-            }
+            var json = await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('out')?.innerText || '';");
+            var text = System.Text.Json.JsonSerializer.Deserialize<string>(json) ?? "";
+            if (!string.IsNullOrWhiteSpace(text)) { _lastText = text.Trim(); TranscriptBox.Text = _lastText; }
         }
-        catch { /* Ignore malformed bridge messages. */ }
+        catch { }
     }
+
+    private static void PasteIntoTarget(string text, IntPtr target)
+    {
+        try
+        {
+            Clipboard.SetText(text);
+            SetForegroundWindow(target);
+            Thread.Sleep(180);
+            var inputs = new[] { Key(0x11, 0), Key(0x56, 0), Key(0x56, 2), Key(0x11, 2) };
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+        }
+        catch { }
+    }
+
+    private static INPUT Key(ushort key, uint flags) =>
+        new() { type = 1, U = new InputUnion { ki = new KEYBDINPUT { wVk = key, dwFlags = flags } } };
 }
