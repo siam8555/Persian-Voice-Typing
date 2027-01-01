@@ -93,15 +93,22 @@ public partial class MainWindow : Window
                     }
                     else if (kind == "model-ready")
                     {
+                        _ready = true;
                         StatusText.Text = "مدل فارسی آماده است؛ برای شروع دیکته در برنامه مقصد Ctrl+Space را بزنید.";
+                    }
+                    else if (kind == "model-error")
+                    {
+                        _ready = false;
+                        StatusText.Text = "بارگذاری مدل فارسی ناموفق بود: " +
+                            (root.TryGetProperty("error", out var errorValue) ? errorValue.GetString() : "خطای نامشخص");
                     }
                 }
                 catch (Exception ex) { StatusText.Text = "خطا در دریافت رویداد موتور: " + ex.Message; }
             };
             TinyAsrView.CoreWebView2.NavigationCompleted += async (_, args) =>
             {
-                _ready = args.IsSuccess;
-                if (!_ready)
+                _ready = false;
+                if (!args.IsSuccess)
                 {
                     StatusText.Text = "راه‌اندازی موتور آفلاین ناموفق بود؛ فایل‌های بسته را بررسی کنید.";
                     return;
@@ -128,16 +135,21 @@ public partial class MainWindow : Window
                     }
                   };
                   new MutationObserver(send).observe(out, {subtree:true, childList:true, characterData:true});
-                  if (status) new MutationObserver(() => {
-                    if (!preloadStarted && /^Ready/.test(status.textContent.trim()) &&
-                        typeof getModel === 'function') {
-                      preloadStarted = true;
-                      const model = document.getElementById('model');
-                      const opt = model && [...model.options].find(o => /Persian/i.test(o.text));
-                      if (opt) getModel(+opt.value).then(() =>
-                        window.chrome.webview.postMessage({type:'model-ready'}));
-                    }
-                  }).observe(status, {childList:true, characterData:true, subtree:true});
+                  const preload = () => {
+                    if (preloadStarted || !status || !/^Ready/.test(status.textContent.trim()) ||
+                        typeof getModel !== 'function') return;
+                    const model = document.getElementById('model');
+                    const opt = model && [...model.options].find(o => /Persian/i.test(o.text));
+                    if (!opt) return;
+                    preloadStarted = true;
+                    window.chrome.webview.postMessage({type:'engine-ready'});
+                    getModel(+opt.value).then(() =>
+                      window.chrome.webview.postMessage({type:'model-ready'}))
+                      .catch(err => window.chrome.webview.postMessage({type:'model-error', error:String(err)}));
+                  };
+                  if (status) new MutationObserver(preload).observe(status, {childList:true, characterData:true, subtree:true});
+                  // Handle the case where TinyASR finished initializing before observer registration.
+                  preload();
                   send();
                 })();");
                 StatusText.Text = "موتور آفلاین TinyASR آماده است. برای شروع، در پنجره مقصد Ctrl+Space را بزنید.";
