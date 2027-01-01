@@ -167,7 +167,10 @@ public partial class MainWindow : Window
         }
         try
         {
-            var selection = await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
+            // Keep the global-hotkey path short: select the configured language and
+            // activate the microphone in one WebView round-trip. The previous fixed
+            // 600 ms delay made every start feel sluggish.
+            var startResult = await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
               const model = document.getElementById('model');
               if (!model) return 'no-model-control';
               const opt = [...model.options].find(o => /Persian/i.test(o.text));
@@ -176,10 +179,16 @@ public partial class MainWindow : Window
               model.dispatchEvent(new Event('change', {bubbles:true}));
               const lang = document.getElementById('lang');
               if (lang) { lang.value = 'fa'; lang.dispatchEvent(new Event('change', {bubbles:true})); }
-              return 'selected';
+              const mic = document.getElementById('mic');
+              if (!mic) return 'no-microphone-control';
+              mic.click();
+              return 'started';
             })();");
-            await Task.Delay(600);
-            await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('mic')?.click();");
+            if (!startResult.Contains("started", StringComparison.OrdinalIgnoreCase))
+            {
+                StatusText.Text = "شروع ضبط انجام نشد: " + startResult;
+                return;
+            }
             _recording = true;
             _lastText = "";
             _insertedStableText = "";
@@ -231,50 +240,34 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(text) || !IsWindow(target)) return;
         try
         {
-            uint targetPid;
-            uint targetThread = GetWindowThreadProcessId(target, out targetPid);
-            uint currentThread = GetCurrentThreadId();
-            bool attached = false;
-            try
+            // Ctrl+Space is a registered global hotkey: it does not activate this app.
+            // Therefore the destination should still own the foreground input queue.
+            // Do not call SetForegroundWindow or AttachThreadInput here; Windows may
+            // reject forced activation, and the old 180 ms wait stalled every update.
+            IntPtr foreground = GetForegroundWindow();
+            if (foreground != target)
             {
-                if (targetThread != 0 && targetThread != currentThread)
-                    attached = AttachThreadInput(currentThread, targetThread, true);
-
-                // Foreground activation is restricted by Windows. Never inject text unless
-                // the intended destination is verifiably the foreground window.
-                bool activated = SetForegroundWindow(target);
-                Thread.Sleep(180);
-                IntPtr foreground = GetForegroundWindow();
-                if (foreground != target)
-                {
-                    uint foregroundPid;
-                    GetWindowThreadProcessId(foreground, out foregroundPid);
-                    StatusText.Text =
-                        $"درج ایمن متوقف شد: پنجره مقصد فعال نشد. مقصد PID={targetPid}، پنجره فعال PID={foregroundPid}، SetForegroundWindow={activated}.";
-                    return;
-                }
-
-                // Send UTF-16 code units only after verifying the foreground target.
-                // This diagnostic build intentionally avoids typing into an unintended window.
-                var inputs = new INPUT[text.Length * 2];
-                for (int i = 0; i < text.Length; i++)
-                {
-                    inputs[i * 2] = UnicodeKey(text[i], 0x0004);
-                    inputs[i * 2 + 1] = UnicodeKey(text[i], 0x0004 | 0x0002);
-                }
-
-                uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
-                if (sent != inputs.Length)
-                {
-                    int error = Marshal.GetLastWin32Error();
-                    throw new InvalidOperationException(
-                        $"ارسال ورودی یونیکد ناموفق بود (ارسال‌شده: {sent} از {inputs.Length}، کد خطا: {error}). " +
-                        "سطح دسترسی برنامه مقصد را با برنامه تایپ صوتی یکسان کنید.");
-                }
+                uint foregroundPid;
+                GetWindowThreadProcessId(foreground, out foregroundPid);
+                StatusText.Text =
+                    $"درج انجام نشد: پنجره مقصد دیگر فعال نیست (مقصد PID={GetWindowThreadProcessId(target, out uint targetPid)}، پنجره فعال PID={foregroundPid}).";
+                return;
             }
-            finally
+
+            var inputs = new INPUT[text.Length * 2];
+            for (int i = 0; i < text.Length; i++)
             {
-                if (attached) AttachThreadInput(currentThread, targetThread, false);
+                inputs[i * 2] = UnicodeKey(text[i], 0x0004);
+                inputs[i * 2 + 1] = UnicodeKey(text[i], 0x0004 | 0x0002);
+            }
+
+            uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+            if (sent != inputs.Length)
+            {
+                int error = Marshal.GetLastWin32Error();
+                StatusText.Text =
+                    $"ارسال ورودی ناموفق بود (ارسال‌شده: {sent} از {inputs.Length}، کد خطا: {error}). " +
+                    "بررسی سطح دسترسی برنامه مقصد لازم است.";
             }
         }
         catch (Exception ex)
