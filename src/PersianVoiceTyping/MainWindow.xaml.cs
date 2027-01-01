@@ -294,6 +294,11 @@ public partial class MainWindow : Window
               model.dispatchEvent(new Event('change', {bubbles:true}));
               const lang = document.getElementById('lang');
               if (lang) { lang.value = 'fa'; lang.dispatchEvent(new Event('change', {bubbles:true})); }
+              // Start each dictation as a fresh session. TinyASR otherwise keeps
+              // earlier paragraphs in #out, and the host would resend their frozen
+              // prefix when _insertedStableText is reset for the new target field.
+              const clear = document.getElementById('clear');
+              if (clear && !clear.disabled) clear.click();
               const mic = document.getElementById('mic');
               if (!mic) return 'no-microphone-control';
               mic.click();
