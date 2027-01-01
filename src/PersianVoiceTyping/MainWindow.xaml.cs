@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private DispatcherTimer? _pollTimer;
     private bool _ready, _recording, _closing;
     private string _lastText = "";
+    private string _insertedStableText = "";
     private IntPtr _targetWindow = IntPtr.Zero;
     private IntPtr _appWindow = IntPtr.Zero;
 
@@ -143,6 +144,7 @@ public partial class MainWindow : Window
             await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('mic')?.click();");
             _recording = true;
             _lastText = "";
+            _insertedStableText = "";
             StartButton.Content = "توقف و درج متن";
             StatusText.Text = "در حال گوش‌دادن... متن پس از توقف در محل نشانگر برنامه مقصد درج می‌شود.";
         }
@@ -154,13 +156,40 @@ public partial class MainWindow : Window
         if (!_recording || TinyAsrView.CoreWebView2 is null) return;
         try
         {
-            var json = await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('out')?.innerText || '';");
-            var text = System.Text.Json.JsonSerializer.Deserialize<string>(json) ?? "";
-            if (!string.IsNullOrWhiteSpace(text))
+            // TinyASR renders confirmed words in the first child of #out.
+            // The separate .tail and open-word spans are provisional and can be revised,
+            // so only the committed span is streamed to the destination application.
+            var json = await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
+              const out = document.getElementById('out');
+              if (!out) return JSON.stringify({all:'', stable:''});
+              const all = out.innerText || '';
+              const first = out.children[0];
+              const stable = first && !first.classList.contains('empty') ? (first.innerText || '') : '';
+              return JSON.stringify({all, stable});
+            })();");
+            var payload = System.Text.Json.JsonSerializer.Deserialize<string>(json) ?? "{}";
+            using var doc = System.Text.Json.JsonDocument.Parse(payload);
+            var all = doc.RootElement.TryGetProperty("all", out var a) ? (a.GetString() ?? "") : "";
+            var stable = doc.RootElement.TryGetProperty("stable", out var st) ? (st.GetString() ?? "") : "";
+            _lastText = all.Trim();
+            TranscriptBox.Text = _lastText;
+            TranscriptBox.ScrollToEnd();
+
+            if (!string.IsNullOrEmpty(stable) && stable.StartsWith(_insertedStableText, StringComparison.Ordinal))
             {
-                _lastText = text.Trim();
-                TranscriptBox.Text = _lastText;
-                TranscriptBox.ScrollToEnd();
+                var delta = stable.Substring(_insertedStableText.Length);
+                if (!string.IsNullOrEmpty(delta) && _targetWindow != IntPtr.Zero)
+                {
+                    PasteIntoTarget(delta, _targetWindow);
+                    _insertedStableText = stable;
+                }
+            }
+            else if (!string.IsNullOrEmpty(_insertedStableText) &&
+                     !stable.StartsWith(_insertedStableText, StringComparison.Ordinal))
+            {
+                StatusText.Text = "هشدار: موتور متن تأییدشده قبلی را بازنویسی کرد؛ برای جلوگیری از درج تکراری، ادامه درج زنده متوقف شد.";
+                _recording = false;
+                StartButton.Content = "شروع دیکته";
             }
         }
         catch { }
@@ -172,9 +201,19 @@ public partial class MainWindow : Window
         _recording = false;
         StartButton.Content = "شروع دیکته";
         await RefreshTranscriptOnceAsync();
-        StatusText.Text = "ضبط متوقف شد." + (insertText ? " متن نهایی در حال درج است." : "");
-        if (insertText && !string.IsNullOrWhiteSpace(_lastText) && _targetWindow != IntPtr.Zero)
-            PasteIntoTarget(_lastText, _targetWindow);
+
+        // Committed words have already been inserted while speaking. At stop, append only
+        // any final residual text that TinyASR left outside its committed-word span.
+        if (insertText && _targetWindow != IntPtr.Zero &&
+            _lastText.StartsWith(_insertedStableText, StringComparison.Ordinal))
+        {
+            var remainder = _lastText.Substring(_insertedStableText.Length);
+            if (!string.IsNullOrEmpty(remainder))
+                PasteIntoTarget(remainder, _targetWindow);
+        }
+        StatusText.Text = insertText
+            ? "دیکته متوقف شد؛ متن تأییدشده هنگام صحبت و بخش پایانی هنگام توقف درج شد."
+            : "ضبط متوقف شد.";
     }
 
     private async Task RefreshTranscriptOnceAsync()
@@ -183,7 +222,12 @@ public partial class MainWindow : Window
         {
             var json = await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('out')?.innerText || '';");
             var text = System.Text.Json.JsonSerializer.Deserialize<string>(json) ?? "";
-            if (!string.IsNullOrWhiteSpace(text)) { _lastText = text.Trim(); TranscriptBox.Text = _lastText; }
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                _lastText = text.Trim();
+                TranscriptBox.Text = _lastText;
+                TranscriptBox.ScrollToEnd();
+            }
         }
         catch { }
     }
