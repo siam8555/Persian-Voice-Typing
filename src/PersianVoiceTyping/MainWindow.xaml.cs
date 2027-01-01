@@ -16,7 +16,6 @@ public partial class MainWindow : Window
     private const int WmHotkey = 0x0312;
     private HwndSource? _source;
     private Forms.NotifyIcon? _tray;
-    private DispatcherTimer? _pollTimer;
     private bool _ready, _recording, _closing, _refreshInProgress;
     private string _lastText = "";
     private string _insertedStableText = "";
@@ -76,17 +75,48 @@ public partial class MainWindow : Window
             // microphone access and model fetches work without contacting the Internet.
             TinyAsrView.CoreWebView2.SetVirtualHostNameToFolderMapping(
                 "tinyasr.local", tinyAsrRoot, CoreWebView2HostResourceAccessKind.Allow);
-            TinyAsrView.CoreWebView2.NavigationCompleted += (_, args) =>
+            TinyAsrView.CoreWebView2.WebMessageReceived += (_, args) =>
+            {
+                try
+                {
+                    using var message = System.Text.Json.JsonDocument.Parse(args.WebMessageAsJson);
+                    var root = message.RootElement;
+                    if (root.TryGetProperty("type", out var type) && type.GetString() == "committed" &&
+                        root.TryGetProperty("text", out var textValue))
+                        HandleCommittedText(textValue.GetString() ?? "");
+                }
+                catch (Exception ex) { StatusText.Text = "خطا در دریافت رویداد موتور: " + ex.Message; }
+            };
+            TinyAsrView.CoreWebView2.NavigationCompleted += async (_, args) =>
             {
                 _ready = args.IsSuccess;
-                StatusText.Text = _ready
-                    ? "موتور آفلاین TinyASR آماده است. برای شروع، در پنجره مقصد Ctrl+Space را بزنید."
-                    : "راه‌اندازی موتور آفلاین ناموفق بود؛ فایل‌های بسته را بررسی کنید.";
+                if (!_ready)
+                {
+                    StatusText.Text = "راه‌اندازی موتور آفلاین ناموفق بود؛ فایل‌های بسته را بررسی کنید.";
+                    return;
+                }
+
+                // Observe only TinyASR's frozen/committed span. Partial words remain inside
+                // its open/tail spans and are deliberately not sent to the text input layer.
+                await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
+                  const out = document.getElementById('out');
+                  if (!out || window.__pvtObserverInstalled) return;
+                  window.__pvtObserverInstalled = true;
+                  let last = '';
+                  const send = () => {
+                    const frozen = out.children[0];
+                    const text = frozen && !frozen.classList.contains('empty') ? (frozen.innerText || '') : '';
+                    if (text !== last) {
+                      last = text;
+                      window.chrome.webview.postMessage({type:'committed', text});
+                    }
+                  };
+                  new MutationObserver(send).observe(out, {subtree:true, childList:true, characterData:true});
+                  send();
+                })();");
+                StatusText.Text = "موتور آفلاین TinyASR آماده است. برای شروع، در پنجره مقصد Ctrl+Space را بزنید.";
             };
             TinyAsrView.Source = new Uri("https://tinyasr.local/web/index.html");
-            _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
-            _pollTimer.Tick += async (_, _) => await RefreshTranscriptAsync();
-            _pollTimer.Start();
         }
         catch (Exception ex) { StatusText.Text = "خطا در راه‌اندازی WebView2: " + ex.Message; }
     }
@@ -106,7 +136,6 @@ public partial class MainWindow : Window
     {
         _closing = true;
         if (_source is not null) UnregisterHotKey(_source.Handle, HotkeyId);
-        _pollTimer?.Stop();
         if (_recording) _ = TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('mic')?.click();");
         if (_tray is not null) { _tray.Visible = false; _tray.Dispose(); }
         Close();
@@ -160,50 +189,28 @@ public partial class MainWindow : Window
         catch (Exception ex) { StatusText.Text = "شروع ضبط ناموفق بود: " + ex.Message; }
     }
 
-    private async Task RefreshTranscriptAsync()
+    private void HandleCommittedText(string stable)
     {
-        if (!_recording || TinyAsrView.CoreWebView2 is null || _refreshInProgress) return;
-        _refreshInProgress = true;
-        try
-        {
-            // TinyASR renders confirmed words in the first child of #out.
-            // The separate .tail and open-word spans are provisional and can be revised,
-            // so only the committed span is streamed to the destination application.
-            var json = await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
-              const out = document.getElementById('out');
-              if (!out) return JSON.stringify({all:'', stable:''});
-              const all = out.innerText || '';
-              const first = out.children[0];
-              const stable = first && !first.classList.contains('empty') ? (first.innerText || '') : '';
-              return JSON.stringify({all, stable});
-            })();");
-            var payload = System.Text.Json.JsonSerializer.Deserialize<string>(json) ?? "{}";
-            using var doc = System.Text.Json.JsonDocument.Parse(payload);
-            var all = doc.RootElement.TryGetProperty("all", out var a) ? (a.GetString() ?? "") : "";
-            var stable = doc.RootElement.TryGetProperty("stable", out var st) ? (st.GetString() ?? "") : "";
-            _lastText = all.Trim();
-            TranscriptBox.Text = _lastText;
-            TranscriptBox.ScrollToEnd();
+        _lastText = stable;
+        TranscriptBox.Text = stable;
+        TranscriptBox.ScrollToEnd();
 
-            if (!string.IsNullOrEmpty(stable) && stable.StartsWith(_insertedStableText, StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(stable)) return;
+        if (stable.StartsWith(_insertedStableText, StringComparison.Ordinal))
+        {
+            var delta = stable.Substring(_insertedStableText.Length);
+            if (!string.IsNullOrEmpty(delta) && _targetWindow != IntPtr.Zero)
             {
-                var delta = stable.Substring(_insertedStableText.Length);
-                if (!string.IsNullOrEmpty(delta) && _targetWindow != IntPtr.Zero)
-                {
-                    PasteIntoTarget(delta, _targetWindow);
-                    _insertedStableText = stable;
-                }
-            }
-            else if (!string.IsNullOrEmpty(_insertedStableText) &&
-                     !stable.StartsWith(_insertedStableText, StringComparison.Ordinal))
-            {
-                StatusText.Text = "هشدار: موتور متن تأییدشده قبلی را بازنویسی کرد؛ برای جلوگیری از درج تکراری، ادامه درج زنده متوقف شد.";
-                _recording = false;
-                StartButton.Content = "شروع دیکته";
+                PasteIntoTarget(delta, _targetWindow);
+                _insertedStableText = stable;
             }
         }
-        catch (Exception ex) { StatusText.Text = "خطا در دریافت متن: " + ex.Message; }
-        finally { _refreshInProgress = false; }
+        else if (!string.IsNullOrEmpty(_insertedStableText))
+        {
+            StatusText.Text = "هشدار: موتور متن تأییدشده قبلی را اصلاح کرد؛ برای جلوگیری از متن تکراری، درج زنده متوقف شد.";
+            _recording = false;
+            StartButton.Content = "شروع دیکته";
+        }
     }
 
     private async Task StopDictationAsync(bool insertText)
@@ -211,36 +218,12 @@ public partial class MainWindow : Window
         try { await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('mic')?.click();"); } catch { }
         _recording = false;
         StartButton.Content = "شروع دیکته";
-        await RefreshTranscriptOnceAsync();
-
-        // Committed words have already been inserted while speaking. At stop, append only
-        // any final residual text that TinyASR left outside its committed-word span.
-        if (insertText && _targetWindow != IntPtr.Zero &&
-            _lastText.StartsWith(_insertedStableText, StringComparison.Ordinal))
-        {
-            var remainder = _lastText.Substring(_insertedStableText.Length);
-            if (!string.IsNullOrEmpty(remainder))
-                PasteIntoTarget(remainder, _targetWindow);
-        }
+        await Task.Delay(150);
+        // TinyASR sends its final committed events through WebMessageReceived on stop.
+        // The transcript shown in the app is the committed text received from that stream.
         StatusText.Text = insertText
             ? "دیکته متوقف شد؛ متن تأییدشده هنگام صحبت و بخش پایانی هنگام توقف درج شد."
             : "ضبط متوقف شد.";
-    }
-
-    private async Task RefreshTranscriptOnceAsync()
-    {
-        try
-        {
-            var json = await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('out')?.innerText || '';");
-            var text = System.Text.Json.JsonSerializer.Deserialize<string>(json) ?? "";
-            if (!string.IsNullOrWhiteSpace(text))
-            {
-                _lastText = text.Trim();
-                TranscriptBox.Text = _lastText;
-                TranscriptBox.ScrollToEnd();
-            }
-        }
-        catch { }
     }
 
     private void PasteIntoTarget(string text, IntPtr target)
