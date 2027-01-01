@@ -19,7 +19,6 @@ static const CLSID CLSID_PersianVoiceTyping =
 { 0x8d61f5a1, 0x5b72, 0x4df1, { 0x9a, 0x41, 0x72, 0x3d, 0x2c, 0x88, 0x51, 0x10 } };
 static const GUID GUID_PersianVoiceTyping_Profile =
 { 0x7c4b6a2d, 0x1c92, 0x4c5d, { 0x8b, 0x63, 0x4e, 0x1a, 0x59, 0x21, 0x0d, 0x77 } };
-static constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\PersianVoiceTyping-Tsf";
 static constexpr UINT kInsertMessage = WM_APP + 0x351;
 
 static HINSTANCE g_instance = nullptr;
@@ -111,9 +110,11 @@ class PersianTextService final : public ITfTextInputProcessor {
     }
 
     void PipeLoop() {
+        wchar_t pipeName[128]{};
+        swprintf_s(pipeName, L"\\\\.\\pipe\\PersianVoiceTyping-Tsf-%lu", GetCurrentProcessId());
         while (running_) {
-            if (!WaitNamedPipeW(kPipeName, 1000)) { Sleep(250); continue; }
-            HANDLE pipe = CreateFileW(kPipeName, GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+            if (!WaitNamedPipeW(pipeName, 1000)) { Sleep(250); continue; }
+            HANDLE pipe = CreateFileW(pipeName, GENERIC_READ, 0, nullptr, OPEN_EXISTING,
                 FILE_ATTRIBUTE_NORMAL, nullptr);
             if (pipe == INVALID_HANDLE_VALUE) { Sleep(250); continue; }
             std::string pending;
