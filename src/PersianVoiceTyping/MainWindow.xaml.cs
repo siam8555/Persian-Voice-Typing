@@ -168,8 +168,8 @@ public partial class MainWindow : Window
         _tray.DoubleClick += (_, _) => ShowWindow();
     }
 
-    private string TsfInstallDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PersianVoiceTyping", "Tsf");
-    private string TsfInstallMarker => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PersianVoiceTyping", "tsf-installed.flag");
+    private string TsfInstallDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PersianVoiceTyping");
+    private string TsfInstallMarker => Path.Combine(TsfInstallDirectory, "tsf-installed.flag");
     private string TsfDeclinedMarker => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PersianVoiceTyping", "tsf-declined.flag");
 
     private async Task OfferTsfSetupIfNeededAsync()
@@ -181,52 +181,40 @@ public partial class MainWindow : Window
     private async Task InstallTsfAsync()
     {
         var answer = MessageBox.Show(
-            "برای تایپ مستقیم در برنامه‌هایی مانند Word و Telegram، برنامه باید سرویس ورودی متن Windows (TSF) را برای حساب کاربری فعلی ثبت کند.\\n\\nاین کار معمولاً به دسترسی مدیر سیستم نیاز ندارد و اجازه کنترل عمومی رایانه نیست. برنامه‌های اجراشده با دسترسی بالاتر ممکن است همچنان محدود باشند.\\n\\nآیا اجازه می‌دهید؟",
-            "فعال‌سازی تایپ در برنامه‌های دیگر", MessageBoxButton.YesNo, MessageBoxImage.Question);
-        var markerDirectory = Path.GetDirectoryName(TsfInstallMarker)!;
-        Directory.CreateDirectory(markerDirectory);
+            "برای تایپ مستقیم در برنامه‌هایی مانند Word و Telegram، باید سرویس ورودی متن Windows (TSF) نصب شود. ویندوز برای ثبت این سرویس درخواست دسترسی مدیر سیستم (UAC) نمایش می‌دهد.\\n\\nاین سرویس فقط متن دیکته‌شده را به محل تایپ فعال ارسال می‌کند؛ دسترسی عمومی به فایل‌ها یا کنترل رایانه درخواست نمی‌شود. برنامه‌های اجراشده با سطح دسترسی بالاتر ممکن است همچنان محدود باشند.\\n\\nآیا ادامه می‌دهید؟",
+            "اجازه نصب سرویس تایپ ویندوز", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (answer != MessageBoxResult.Yes)
         {
+            Directory.CreateDirectory(Path.GetDirectoryName(TsfDeclinedMarker)!);
             File.WriteAllText(TsfDeclinedMarker, DateTime.UtcNow.ToString("O"));
-            StatusText.Text = "ثبت TSF انجام نشد؛ تایپ در برنامه‌های دیگر فعال نیست.";
+            StatusText.Text = "نصب TSF انجام نشد؛ تایپ در برنامه‌های دیگر فعال نیست.";
             return;
         }
 
         try
         {
-            var sourceX64 = Path.Combine(AppContext.BaseDirectory, "Tsf", "x64", "PersianVoiceTypingTsf.dll");
-            var sourceX86 = Path.Combine(AppContext.BaseDirectory, "Tsf", "x86", "PersianVoiceTypingTsf.dll");
-            if (!File.Exists(sourceX64) || !File.Exists(sourceX86))
-                throw new FileNotFoundException("فایل‌های سرویس TSF در بسته برنامه پیدا نشدند.");
-            Directory.CreateDirectory(TsfInstallDirectory);
-            var targetX64 = Path.Combine(TsfInstallDirectory, "PersianVoiceTypingTsf-x64.dll");
-            var targetX86 = Path.Combine(TsfInstallDirectory, "PersianVoiceTypingTsf-x86.dll");
-            File.Copy(sourceX64, targetX64, true);
-            File.Copy(sourceX86, targetX86, true);
-
-            var regsvr64 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "regsvr32.exe");
-            var regsvr32 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SysWOW64", "regsvr32.exe");
-            await RegisterTsfDllAsync(regsvr64, targetX64);
-            await RegisterTsfDllAsync(regsvr32, targetX86);
-            File.WriteAllText(TsfInstallMarker, DateTime.UtcNow.ToString("O"));
+            var script = Path.Combine(AppContext.BaseDirectory, "Install-Tsf.ps1");
+            if (!File.Exists(script)) throw new FileNotFoundException("اسکریپت نصب TSF در بسته برنامه پیدا نشد.", script);
+            var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+            var start = new ProcessStartInfo(powershell, "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -Confirmed")
+            { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("اجرای نصب‌کننده TSF ناموفق بود.");
+            await process.WaitForExitAsync();
+            if (process.ExitCode != 0 || !File.Exists(TsfInstallMarker))
+                throw new InvalidOperationException("ثبت سرویس TSF کامل نشد. کد خروج نصب‌کننده: " + process.ExitCode);
             if (File.Exists(TsfDeclinedMarker)) File.Delete(TsfDeclinedMarker);
-            StatusText.Text = "سرویس TSF برای این حساب ثبت شد. برای فعال‌شدن، از نوار زبان ویندوز صفحه‌کلید Persian Voice Typing را انتخاب کنید؛ ممکن است خروج و ورود مجدد به ویندوز لازم باشد.";
-            MessageBox.Show("ثبت سرویس انجام شد. از نوار زبان ویندوز، صفحه‌کلید «Persian Voice Typing» را انتخاب کنید. ممکن است لازم باشد یک‌بار از حساب ویندوز خارج شوید و دوباره وارد شوید.", "ثبت TSF", MessageBoxButton.OK, MessageBoxImage.Information);
+            StatusText.Text = "سرویس TSF نصب شد. از نوار زبان ویندوز، صفحه‌کلید Persian Voice Typing را انتخاب کنید.";
+            MessageBox.Show("سرویس تایپ ویندوز با موفقیت ثبت شد. از نوار زبان ویندوز، صفحه‌کلید «Persian Voice Typing» را انتخاب کنید. اگر در فهرست نبود، یک‌بار از حساب ویندوز خارج شوید و دوباره وارد شوید.", "نصب TSF", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            StatusText.Text = "درخواست دسترسی ویندوز لغو شد؛ سرویس TSF نصب نشد.";
         }
         catch (Exception ex)
         {
-            StatusText.Text = "فعال‌سازی TSF ناموفق بود: " + ex.Message;
-            MessageBox.Show("فعال‌سازی سرویس تایپ ویندوز انجام نشد:\\n" + ex.Message, "خطا در فعال‌سازی TSF", MessageBoxButton.OK, MessageBoxImage.Error);
+            StatusText.Text = "نصب TSF ناموفق بود: " + ex.Message;
+            MessageBox.Show("نصب سرویس تایپ ویندوز انجام نشد:\\n" + ex.Message, "خطا در نصب TSF", MessageBoxButton.OK, MessageBoxImage.Error);
         }
-    }
-
-    private static async Task RegisterTsfDllAsync(string regsvrPath, string dllPath)
-    {
-        if (!File.Exists(regsvrPath)) throw new FileNotFoundException("ابزار ثبت سرویس ویندوز پیدا نشد.", regsvrPath);
-        var start = new ProcessStartInfo(regsvrPath, "/s \"" + dllPath + "\"") { UseShellExecute = false, CreateNoWindow = true };
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("اجرای regsvr32 ناموفق بود.");
-        await process.WaitForExitAsync();
-        if (process.ExitCode != 0) throw new InvalidOperationException("ثبت یکی از نسخه‌های TSF ناموفق بود. کد خروج: " + process.ExitCode);
     }
     private void ShowWindow() { Show(); WindowState = WindowState.Normal; Activate(); }
 
