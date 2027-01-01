@@ -1,12 +1,23 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$dll = Join-Path $root 'Tsf\PersianVoiceTypingTsf.dll'
-if (!(Test-Path $dll)) { Write-Host 'TSF component not found; nothing to unregister.'; exit 0 }
-if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
-    $regsvr = "$env:WINDIR\Sysnative\regsvr32.exe"
-} else {
-    $regsvr = "$env:WINDIR\System32\regsvr32.exe"
+$x64 = Join-Path $root 'Tsf\x64\PersianVoiceTypingTsf.dll'
+$x86 = Join-Path $root 'Tsf\x86\PersianVoiceTypingTsf.dll'
+
+Write-Host 'This removes the Persian Voice Typing TSF keyboard profile for the current Windows user.'
+$answer = Read-Host 'Continue? (Y/N)'
+if ($answer -notin @('Y','y','Yes','yes')) { Write-Host 'No changes were made.'; exit 0 }
+
+if ([Environment]::Is64BitOperatingSystem) {
+    if (Test-Path $x64) {
+        & (Join-Path $env:WINDIR 'System32\regsvr32.exe') /u /s $x64
+        if ($LASTEXITCODE -ne 0) { throw "64-bit TSF unregistration failed (exit code $LASTEXITCODE)." }
+    }
+    if (Test-Path $x86) {
+        & (Join-Path $env:WINDIR 'SysWOW64\regsvr32.exe') /u /s $x86
+        if ($LASTEXITCODE -ne 0) { throw "32-bit TSF unregistration failed (exit code $LASTEXITCODE)." }
+    }
+} elseif (Test-Path $x86) {
+    & (Join-Path $env:WINDIR 'System32\regsvr32.exe') /u /s $x86
+    if ($LASTEXITCODE -ne 0) { throw "TSF unregistration failed (exit code $LASTEXITCODE)." }
 }
-& $regsvr /u /s $dll
-if ($LASTEXITCODE -ne 0) { throw "TSF unregistration failed (regsvr32 exit code $LASTEXITCODE)." }
-Write-Host 'Persian Voice Typing TSF registration removed for this user.'
+Write-Host 'TSF registration removed.'
