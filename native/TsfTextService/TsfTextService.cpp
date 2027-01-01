@@ -209,7 +209,7 @@ class PersianTextService final : public ITfTextInputProcessor {
                 FILE_ATTRIBUTE_NORMAL, nullptr);
             if (pipe == INVALID_HANDLE_VALUE) { LogRegistrationResult("TSF CreateFile pipe", HRESULT_FROM_WIN32(GetLastError())); Sleep(250); continue; }
             LogRegistrationResult("TSF pipe connected", S_OK);
-            const char ready[] = "READY\\n";
+            const char ready[] = "READY\n";
             DWORD readyWritten = 0;
             if (!WriteFile(pipe, ready, sizeof(ready) - 1, &readyWritten, nullptr))
                 LogRegistrationResult("TSF pipe ready handshake", HRESULT_FROM_WIN32(GetLastError()));
