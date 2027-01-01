@@ -1,4 +1,4 @@
-name: Windows build
+name: Windows offline build
 on:
   push:
     branches: [ main, master ]
@@ -10,16 +10,41 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Prepare bundled TinyASR engine and Persian models
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/dkaraush/tinyasr.git upstream-tinyasr
+          $bundle = "src/PersianVoiceTyping/TinyASR"
+          New-Item -ItemType Directory -Force "$bundle/models" | Out-Null
+          Copy-Item "upstream-tinyasr/web" "$bundle/web" -Recurse -Force
+          curl.exe -L --fail --retry 3 "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/fa.tzf.gz" -o "$bundle/models/fa.tzf.gz"
+          curl.exe -L --fail --retry 3 "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz" -o "$bundle/models/silero_vad.onnx.gz"
+          if ((Get-Item "$bundle/models/fa.tzf.gz").Length -lt 10000000) { throw "Persian model download is incomplete." }
+          if ((Get-Item "$bundle/models/silero_vad.onnx.gz").Length -lt 500000) { throw "VAD model download is incomplete." }
+          Write-Host "Bundled TinyASR web runtime and Persian/VAD models."
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+
       - name: Publish self-contained x64
         run: dotnet publish src/PersianVoiceTyping/PersianVoiceTyping.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts
-      - name: Upload executable
+
+      - name: Verify offline runtime payload
+        shell: pwsh
+        run: |
+          $root = "artifacts/TinyASR"
+          if (!(Test-Path "$root/web/index.html")) { throw "TinyASR web runtime missing from publish output." }
+          if (!(Test-Path "$root/models/fa.tzf.gz")) { throw "Persian model missing from publish output." }
+          if (!(Test-Path "$root/models/silero_vad.onnx.gz")) { throw "VAD model missing from publish output." }
+          Get-ChildItem $root -Recurse | Measure-Object -Property Length -Sum | Format-List
+
+      - name: Upload executable and offline engine
         uses: actions/upload-artifact@v4
         with:
-          name: PersianVoiceTyping-win-x64
+          name: PersianVoiceTyping-Offline-win-x64
           path: artifacts/
           if-no-files-found: error
           retention-days: 30
