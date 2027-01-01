@@ -21,6 +21,23 @@ jobs:
           $bundle = "src/PersianVoiceTyping/TinyASR"
           New-Item -ItemType Directory -Force "$bundle/models" | Out-Null
           Copy-Item "upstream-tinyasr/web" "$bundle/web" -Recurse -Force
+
+          # Patch upstream model-loading errors so the host receives a failure instead of waiting forever.
+          $index = "$bundle/web/index.html"
+          $html = Get-Content $index -Raw
+          $oldPromise = "let done; const p = new Promise(r => done = r); loading[M.file] = { p, done };"
+          $newPromise = "let done, fail; const p = new Promise((r, j) => { done = r; fail = j; }); loading[M.file] = { p, done, fail };"
+          if (!$html.Contains($oldPromise)) { throw "TinyASR model promise patch target not found; upstream changed." }
+          $html = $html.Replace($oldPromise, $newPromise)
+          $oldCatch = 'catch (err) { dl.innerHTML = `Could not download ${esc(BASE + M.file)}: ${esc(err.message)}`; }'
+          $newCatch = 'catch (err) { dl.innerHTML = `Could not download ${esc(BASE + M.file)}: ${esc(err.message)}`; loading[M.file]?.fail(err); delete loading[M.file]; }'
+          if (!$html.Contains($oldCatch)) { throw "TinyASR download error patch target not found; upstream changed." }
+          $html = $html.Replace($oldCatch, $newCatch)
+          $oldError = '  } else if (m.type === "error") {' + "`n" + '    status("Error: " + esc(m.text));'
+          $newError = '  } else if (m.type === "error") {' + "`n" + '    Object.values(loading).forEach(item => item.fail?.(new Error(m.text)));' + "`n" + '    status("Error: " + esc(m.text));'
+          if (!$html.Contains($oldError)) { throw "TinyASR worker error patch target not found; upstream changed." }
+          $html = $html.Replace($oldError, $newError)
+          Set-Content -Path $index -Value $html -NoNewline -Encoding utf8
           curl.exe -L --fail --retry 3 "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/fa.tzf.gz" -o "$bundle/models/fa.tzf.gz"
           curl.exe -L --fail --retry 3 "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz" -o "$bundle/models/silero_vad.onnx.gz"
           if ((Get-Item "$bundle/models/fa.tzf.gz").Length -lt 10000000) { throw "Persian model download is incomplete." }
