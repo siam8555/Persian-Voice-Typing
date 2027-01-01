@@ -11,7 +11,7 @@ namespace PersianVoiceTyping;
 public partial class MainWindow : Window
 {
     private const int HotkeyId = 0x5056;
-    private const uint ModAlt = 0x0001, ModControl = 0x0002, VkSpace = 0x20;
+    private const uint ModControl = 0x0002, VkSpace = 0x20;
     private const int WmHotkey = 0x0312;
     private const string TinyAsrUrl = "https://dkaraush.github.io/tinyasr/web/";
     private HwndSource? _source;
@@ -28,6 +28,10 @@ public partial class MainWindow : Window
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll", SetLastError = true)] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -51,7 +55,7 @@ public partial class MainWindow : Window
         _appWindow = new WindowInteropHelper(this).Handle;
         _source = HwndSource.FromHwnd(_appWindow);
         _source?.AddHook(WndProc);
-        if (!RegisterHotKey(_appWindow, HotkeyId, ModControl | ModAlt, VkSpace))
+        if (!RegisterHotKey(_appWindow, HotkeyId, ModControl, VkSpace))
             StatusText.Text = "ثبت میانبر ناموفق بود؛ ممکن است برنامه دیگری از آن استفاده کند.";
         try
         {
@@ -66,7 +70,7 @@ public partial class MainWindow : Window
             {
                 _ready = args.IsSuccess;
                 StatusText.Text = _ready
-                    ? "TinyASR آماده است. میانبر Ctrl+Alt+Space را در پنجره مقصد بزنید."
+                    ? "TinyASR آماده است. میانبر Ctrl+Space را در پنجره مقصد بزنید."
                     : "بارگذاری TinyASR ناموفق بود؛ اتصال اینترنت را بررسی کنید.";
             };
             TinyAsrView.Source = new Uri(TinyAsrUrl);
@@ -115,8 +119,13 @@ public partial class MainWindow : Window
         if (!_ready) { StatusText.Text = "TinyASR هنوز آماده نیست."; return; }
         if (_recording) { await StopDictationAsync(true); return; }
 
+        // Capture the foreground application before any asynchronous WebView work.
         _targetWindow = GetForegroundWindow();
-        if (_targetWindow == _appWindow) _targetWindow = IntPtr.Zero;
+        if (_targetWindow == _appWindow || _targetWindow == IntPtr.Zero)
+        {
+            StatusText.Text = "ابتدا در برنامه مقصد روی محل تایپ کلیک کنید و سپس Ctrl+Space را بزنید.";
+            return;
+        }
         try
         {
             var selection = await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
@@ -135,7 +144,7 @@ public partial class MainWindow : Window
             _recording = true;
             _lastText = "";
             StartButton.Content = "توقف و درج متن";
-            StatusText.Text = "در حال گوش‌دادن... برای پایان، میانبر را دوباره بزنید.";
+            StatusText.Text = "در حال گوش‌دادن... متن پس از توقف در محل نشانگر برنامه مقصد درج می‌شود.";
         }
         catch (Exception ex) { StatusText.Text = "شروع ضبط ناموفق بود: " + ex.Message; }
     }
@@ -184,12 +193,38 @@ public partial class MainWindow : Window
         try
         {
             System.Windows.Clipboard.SetText(text);
-            SetForegroundWindow(target);
-            Thread.Sleep(180);
-            var inputs = new[] { Key(0x11, 0), Key(0x56, 0), Key(0x56, 2), Key(0x11, 2) };
-            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+            if (!IsWindow(target)) return;
+
+            uint targetPid;
+            uint targetThread = GetWindowThreadProcessId(target, out targetPid);
+            uint currentThread = GetCurrentThreadId();
+            bool attached = false;
+            try
+            {
+                if (targetThread != 0 && targetThread != currentThread)
+                    attached = AttachThreadInput(currentThread, targetThread, true);
+
+                SetForegroundWindow(target);
+                Thread.Sleep(250);
+
+                var inputs = new[]
+                {
+                    Key(0x11, 0), Key(0x56, 0), Key(0x56, 2), Key(0x11, 2)
+                };
+                var sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+                if (sent != inputs.Length)
+                    throw new InvalidOperationException("ارسال کلیدهای Paste به برنامه مقصد ناموفق بود.");
+            }
+            finally
+            {
+                if (attached) AttachThreadInput(currentThread, targetThread, false);
+            }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            MessageBox.Show("درج متن در برنامه مقصد انجام نشد.\n" + ex.Message,
+                "تایپ صوتی فارسی", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private static INPUT Key(ushort key, uint flags) =>
