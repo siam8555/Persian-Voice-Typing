@@ -30,12 +30,17 @@ static std::atomic<long> g_locks{ 0 };
 
 static void LogRegistrationResult(const char* stage, HRESULT hr);
 
+enum class TsfCommandKind { Begin, Update, End };
+struct TsfCommand { TsfCommandKind kind; std::wstring text; };
+
 class InsertSession final : public ITfEditSession {
     std::atomic<ULONG> refs_{ 1 };
     std::wstring text_;
     ITfContext* context_ = nullptr;
+    ITfRange** trackedRange_ = nullptr;
 public:
-    InsertSession(ITfContext* context, std::wstring text) : text_(std::move(text)), context_(context) {
+    InsertSession(ITfContext* context, std::wstring text, ITfRange** trackedRange)
+        : text_(std::move(text)), context_(context), trackedRange_(trackedRange) {
         if (context_) context_->AddRef();
         ++g_objects;
     }
@@ -52,22 +57,57 @@ public:
     }
     STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
     STDMETHODIMP_(ULONG) Release() override {
-        ULONG n = --refs_; if (!n) delete this; return n;
+        ULONG n = --refs_; if (!n) delete this;
+        return n;
     }
     STDMETHODIMP DoEditSession(TfEditCookie cookie) override {
-        if (!context_ || text_.empty()) { LogRegistrationResult("DoEditSession empty context/text", E_POINTER); return S_OK; }
+        if (!context_ || text_.empty()) return E_INVALIDARG;
+
+        // Replace only the text range owned by this dictation session. This lets
+        // TinyASR revise its live hypothesis without appending duplicate words.
+        if (trackedRange_ && *trackedRange_) {
+            HRESULT replaceHr = (*trackedRange_)->SetText(cookie, TF_ST_CORRECTION,
+                text_.c_str(), static_cast<LONG>(text_.size()));
+            LogRegistrationResult("ITfRange::SetText live update", replaceHr);
+            return replaceHr;
+        }
+
         ITfInsertAtSelection* insert = nullptr;
         HRESULT hr = context_->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&insert));
         LogRegistrationResult("QueryInterface ITfInsertAtSelection", hr);
         if (SUCCEEDED(hr) && insert) {
             ITfRange* insertedRange = nullptr;
-            hr = insert->InsertTextAtSelection(cookie, 0,
-                text_.c_str(), static_cast<LONG>(text_.size()), &insertedRange);
+            hr = insert->InsertTextAtSelection(cookie, 0, text_.c_str(),
+                static_cast<LONG>(text_.size()), &insertedRange);
             LogRegistrationResult("InsertTextAtSelection", hr);
-            if (insertedRange) insertedRange->Release();
             insert->Release();
+            if (SUCCEEDED(hr) && insertedRange && trackedRange_) {
+                if (*trackedRange_) (*trackedRange_)->Release();
+                *trackedRange_ = insertedRange; // take ownership of returned reference
+                return S_OK;
+            }
+            if (insertedRange) insertedRange->Release();
+            if (SUCCEEDED(hr)) return S_OK;
         }
-        return hr;
+
+        // Compatibility fallback for text stores that do not expose
+        // ITfInsertAtSelection (some Office editing surfaces).
+        TF_SELECTION selection{};
+        ULONG fetched = 0;
+        HRESULT selectionHr = context_->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
+        LogRegistrationResult("ITfContext::GetSelection fallback", selectionHr);
+        if (SUCCEEDED(selectionHr) && fetched && selection.range) {
+            hr = selection.range->SetText(cookie, 0, text_.c_str(), static_cast<LONG>(text_.size()));
+            LogRegistrationResult("ITfRange::SetText selection fallback", hr);
+            if (SUCCEEDED(hr) && trackedRange_) {
+                selection.range->AddRef();
+                if (*trackedRange_) (*trackedRange_)->Release();
+                *trackedRange_ = selection.range;
+            }
+            selection.range->Release();
+            return hr;
+        }
+        return FAILED(hr) ? hr : selectionHr;
     }
 };
 
@@ -77,6 +117,8 @@ class PersianTextService final : public ITfTextInputProcessor {
     TfClientId clientId_ = TF_CLIENTID_NULL;
     DWORD activationThreadId_ = 0;
     HWND window_ = nullptr;
+    ITfRange* trackedRange_ = nullptr;
+    ITfContext* trackedContext_ = nullptr;
     std::atomic<bool> running_{ false };
     std::thread pipeThread_;
 
@@ -88,11 +130,30 @@ class PersianTextService final : public ITfTextInputProcessor {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
         }
         if (msg == kInsertMessage && self) {
-            auto* value = reinterpret_cast<std::wstring*>(lp);
-            if (value) { self->InsertIntoFocusedContext(*value); delete value; }
+            auto* command = reinterpret_cast<TsfCommand*>(lp);
+            if (command) { self->HandleCommand(*command); delete command; }
             return 0;
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    void ResetTrackedRange() {
+        if (trackedRange_) { trackedRange_->Release(); trackedRange_ = nullptr; }
+        if (trackedContext_) { trackedContext_->Release(); trackedContext_ = nullptr; }
+    }
+
+    void HandleCommand(const TsfCommand& command) {
+        if (command.kind == TsfCommandKind::Begin) {
+            ResetTrackedRange();
+            LogRegistrationResult("Dictation session begin", S_OK);
+            return;
+        }
+        if (command.kind == TsfCommandKind::End) {
+            ResetTrackedRange();
+            LogRegistrationResult("Dictation session end", S_OK);
+            return;
+        }
+        InsertIntoFocusedContext(command.text);
     }
 
     void InsertIntoFocusedContext(const std::wstring& text) {
@@ -105,13 +166,22 @@ class PersianTextService final : public ITfTextInputProcessor {
         hr = document->GetTop(&context);
         LogRegistrationResult("ITfDocumentMgr::GetTop", hr);
         if (SUCCEEDED(hr) && context) {
-            InsertSession* session = new (std::nothrow) InsertSession(context, text);
+            if (trackedContext_ && trackedContext_ != context) {
+                LogRegistrationResult("Focused TSF context changed; reset live range", S_FALSE);
+                ResetTrackedRange();
+            }
+            InsertSession* session = new (std::nothrow) InsertSession(context, text, &trackedRange_);
             if (session) {
                 HRESULT sessionResult = S_OK;
-                context->RequestEditSession(clientId_, session,
+                HRESULT requestHr = context->RequestEditSession(clientId_, session,
                     TF_ES_SYNC | TF_ES_READWRITE, &sessionResult);
+                LogRegistrationResult("ITfContext::RequestEditSession call", requestHr);
                 LogRegistrationResult("ITfContext::RequestEditSession result", sessionResult);
                 session->Release();
+                if (SUCCEEDED(sessionResult) && trackedRange_ && !trackedContext_) {
+                    trackedContext_ = context;
+                    trackedContext_->AddRef();
+                }
             }
             context->Release();
         }
@@ -135,10 +205,14 @@ class PersianTextService final : public ITfTextInputProcessor {
         while (running_) {
             if (!WaitNamedPipeW(pipeName, 1000)) { Sleep(250); continue; }
             LogRegistrationResult("TSF pipe found", S_OK);
-            HANDLE pipe = CreateFileW(pipeName, GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+            HANDLE pipe = CreateFileW(pipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
                 FILE_ATTRIBUTE_NORMAL, nullptr);
             if (pipe == INVALID_HANDLE_VALUE) { LogRegistrationResult("TSF CreateFile pipe", HRESULT_FROM_WIN32(GetLastError())); Sleep(250); continue; }
             LogRegistrationResult("TSF pipe connected", S_OK);
+            const char ready[] = "READY\\n";
+            DWORD readyWritten = 0;
+            if (!WriteFile(pipe, ready, sizeof(ready) - 1, &readyWritten, nullptr))
+                LogRegistrationResult("TSF pipe ready handshake", HRESULT_FROM_WIN32(GetLastError()));
             std::string pending;
             char buffer[2048];
             while (running_) {
@@ -153,13 +227,18 @@ class PersianTextService final : public ITfTextInputProcessor {
                     std::string line = pending.substr(0, newline);
                     pending.erase(0, newline + 1);
                     if (!line.empty() && window_) {
-                        LogRegistrationResult("TSF pipe received line", S_OK);
-                        auto* wide = new (std::nothrow) std::wstring(Utf8ToWide(line));
-                        if (wide) {
-                            BOOL posted = PostMessageW(window_, kInsertMessage, 0, reinterpret_cast<LPARAM>(wide));
-                            LogRegistrationResult("TSF PostMessage insert", posted ? S_OK : HRESULT_FROM_WIN32(GetLastError()));
-                            if (!posted) delete wide;
-                        }
+                        auto* command = new (std::nothrow) TsfCommand{};
+                        if (!command) continue;
+                        if (line == "B") command->kind = TsfCommandKind::Begin;
+                        else if (line == "E") command->kind = TsfCommandKind::End;
+                        else if (line[0] == 'U') {
+                            command->kind = TsfCommandKind::Update;
+                            command->text = Utf8ToWide(line.substr(1));
+                        } else { delete command; continue; }
+                        LogRegistrationResult("TSF pipe command received", S_OK);
+                        BOOL posted = PostMessageW(window_, kInsertMessage, 0, reinterpret_cast<LPARAM>(command));
+                        LogRegistrationResult("TSF PostMessage command", posted ? S_OK : HRESULT_FROM_WIN32(GetLastError()));
+                        if (!posted) delete command;
                     }
                 }
             }
@@ -174,6 +253,7 @@ public:
         running_ = false;
         if (pipeThread_.joinable()) pipeThread_.join();
         if (window_) DestroyWindow(window_);
+        ResetTrackedRange();
         if (threadMgr_) threadMgr_->Release();
         --g_objects;
     }
@@ -216,6 +296,7 @@ public:
         running_ = false;
         if (pipeThread_.joinable()) pipeThread_.join();
         if (window_) { DestroyWindow(window_); window_ = nullptr; }
+        ResetTrackedRange();
         if (threadMgr_) { threadMgr_->Release(); threadMgr_ = nullptr; }
         clientId_ = TF_CLIENTID_NULL;
         activationThreadId_ = 0;
