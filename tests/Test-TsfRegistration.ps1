@@ -8,8 +8,14 @@ foreach ($item in @(@{ Name = "x64"; Reg = $reg64; Dll = $x64; View = "64" }, @{
     if (!(Test-Path $item.Dll)) { throw "$($item.Name) TSF DLL is missing: $($item.Dll)" }
     $p = Start-Process -FilePath $item.Reg -ArgumentList @("/s", ('"' + $item.Dll + '"')) -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "$($item.Name) TSF registration failed with exit code $($p.ExitCode)" }
-    $key = "HKLM:\Software\Classes\CLSID\$clsid\InprocServer32"
-    $actual = (Get-ItemProperty -LiteralPath $key -Name "(default)" -ErrorAction Stop)."(default)"
+    $view = if ($item.View -eq "64") { [Microsoft.Win32.RegistryView]::Registry64 } else { [Microsoft.Win32.RegistryView]::Registry32 }
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $view)
+    try {
+        $key = $base.OpenSubKey("Software\Classes\CLSID\$clsid\InprocServer32")
+        if ($null -eq $key) { throw "$($item.Name) COM registry key was not created in the $($item.View)-bit registry view." }
+        $actual = [string]$key.GetValue("")
+        $key.Dispose()
+    } finally { $base.Dispose() }
     if ([IO.Path]::GetFullPath($actual) -ne [IO.Path]::GetFullPath($item.Dll)) {
         throw "$($item.Name) COM registration points to '$actual', expected '$($item.Dll)'"
     }
