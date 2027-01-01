@@ -318,11 +318,8 @@ STDAPI DllRegisterServer() {
                 GUID_PersianVoiceTyping_Profile, TRUE);
             LogRegistrationResult("EnableLanguageProfile", hr);
         }
-        if (SUCCEEDED(hr)) {
-            hr = profiles->ActivateLanguageProfile(CLSID_PersianVoiceTyping, 0x0429,
-                GUID_PersianVoiceTyping_Profile);
-            LogRegistrationResult("ActivateLanguageProfile", hr);
-        }
+        // Activation requires a live TSF client thread/context. Registration runs
+        // from regsvr32, so activation is performed later by the app on its UI thread.
     }
     profiles->Release();
     if (FAILED(hr)) return hr;
