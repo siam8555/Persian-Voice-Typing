@@ -1,6 +1,8 @@
 using Microsoft.Web.WebView2.Core;
 using System.Runtime.InteropServices;
 using System.IO;
+using System.IO.Pipes;
+using System.Text;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -21,6 +23,10 @@ public partial class MainWindow : Window
     private string _insertedStableText = "";
     private IntPtr _targetWindow = IntPtr.Zero;
     private IntPtr _appWindow = IntPtr.Zero;
+    private CancellationTokenSource? _pipeCts;
+    private Task? _pipeServerTask;
+    private readonly SemaphoreSlim _pipeWriteLock = new(1, 1);
+    private NamedPipeServerStream? _tsfPipe;
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -52,6 +58,7 @@ public partial class MainWindow : Window
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         SetupTray();
+        StartTsfPipeServer();
         _appWindow = new WindowInteropHelper(this).Handle;
         _source = HwndSource.FromHwnd(_appWindow);
         _source?.AddHook(WndProc);
@@ -162,6 +169,8 @@ public partial class MainWindow : Window
     {
         _closing = true;
         if (_source is not null) UnregisterHotKey(_source.Handle, HotkeyId);
+        _pipeCts?.Cancel();
+        _tsfPipe?.Dispose();
         if (_recording) _ = TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('mic')?.click();");
         if (_tray is not null) { _tray.Visible = false; _tray.Dispose(); }
         Close();
@@ -238,7 +247,7 @@ public partial class MainWindow : Window
             var delta = stable.Substring(_insertedStableText.Length);
             if (!string.IsNullOrEmpty(delta) && _targetWindow != IntPtr.Zero)
             {
-                PasteIntoTarget(delta, _targetWindow);
+                _ = SendTextToTsfAsync(delta);
                 _insertedStableText = stable;
             }
         }
@@ -261,6 +270,66 @@ public partial class MainWindow : Window
         StatusText.Text = insertText
             ? "دیکته متوقف شد؛ متن تأییدشده هنگام صحبت و بخش پایانی هنگام توقف درج شد."
             : "ضبط متوقف شد.";
+    }
+
+    private void StartTsfPipeServer()
+    {
+        _pipeCts = new CancellationTokenSource();
+        _pipeServerTask = Task.Run(() => TsfPipeServerLoopAsync(_pipeCts.Token));
+    }
+
+    private async Task TsfPipeServerLoopAsync(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            NamedPipeServerStream? pipe = null;
+            try
+            {
+                pipe = new NamedPipeServerStream(
+                    "PersianVoiceTyping-Tsf",
+                    PipeDirection.Out,
+                    1,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous);
+                _tsfPipe = pipe;
+                await pipe.WaitForConnectionAsync(token).ConfigureAwait(false);
+                while (pipe.IsConnected && !token.IsCancellationRequested)
+                    await Task.Delay(100, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { break; }
+            catch (ObjectDisposedException) { if (token.IsCancellationRequested) break; }
+            catch (IOException) { }
+            finally
+            {
+                if (ReferenceEquals(_tsfPipe, pipe)) _tsfPipe = null;
+                pipe?.Dispose();
+            }
+        }
+    }
+
+    private async Task SendTextToTsfAsync(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        await _pipeWriteLock.WaitAsync();
+        try
+        {
+            var pipe = _tsfPipe;
+            if (pipe is null || !pipe.IsConnected)
+            {
+                await Dispatcher.InvokeAsync(() =>
+                    StatusText.Text = "سرویس TSF متصل نیست. از نوار زبان ویندوز، صفحه‌کلید «Persian Voice Typing» را انتخاب کنید.");
+                return;
+            }
+
+            var bytes = Encoding.UTF8.GetBytes(text.Replace("\\r", "").Replace("\\n", " ") + "\\n");
+            await pipe.WriteAsync(bytes);
+            await pipe.FlushAsync();
+        }
+        catch (Exception ex)
+        {
+            await Dispatcher.InvokeAsync(() => StatusText.Text = "ارسال متن به TSF ناموفق بود: " + ex.Message);
+        }
+        finally { _pipeWriteLock.Release(); }
     }
 
     private void PasteIntoTarget(string text, IntPtr target)
