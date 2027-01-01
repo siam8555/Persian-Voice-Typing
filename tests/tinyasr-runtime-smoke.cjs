@@ -28,7 +28,7 @@ const server = http.createServer((req, res) => {
     page.on('pageerror', err => console.error('[pageerror]', err.stack || err));
     await page.goto(`http://127.0.0.1:${address.port}/web/index.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => /^Ready/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 120000 });
-    const modelIndex = await page.evaluate(() => [...document.querySelector('#model').options].findIndex(o => /Persian/i.test(o.text)));
+    const modelIndex = await page.evaluate(() => Number([...document.querySelector('#model').options].find(o => /Persian/i.test(o.text))?.value));
     if (modelIndex < 0) throw new Error('Persian model option is missing');
     const started = Date.now();
     await page.evaluate(async i => { await getModel(i); }, modelIndex);
