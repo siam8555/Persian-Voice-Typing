@@ -377,9 +377,14 @@ public partial class MainWindow : Window
             _lastText = "";
             _insertedStableText = "";
             StartButton.Content = "توقف و درج متن";
-            StatusText.Text = "در حال گوش‌دادن... متن تأییدشده به‌صورت تدریجی در برنامه مقصد درج می‌شود.";
+            StatusText.Text = "در حال گوش‌دادن... متن زنده در برنامه مقصد درج و در صورت نیاز اصلاح می‌شود.";
         }
-        catch (Exception ex) { StatusText.Text = "شروع ضبط ناموفق بود: " + ex.Message; }
+        catch (Exception ex)
+        {
+            _recording = false;
+            QueueTsfCommand("E");
+            StatusText.Text = "شروع ضبط ناموفق بود: " + ex.Message;
+        }
     }
 
     private void HandleLiveText(string live, string stable)
