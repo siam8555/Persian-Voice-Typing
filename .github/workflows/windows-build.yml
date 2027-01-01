@@ -60,6 +60,21 @@ jobs:
           if (!(Test-Path "artifacts/Install-Tsf.ps1")) { throw "TSF installer script missing." }
           Get-ChildItem $root -Recurse | Measure-Object -Property Length -Sum | Format-List
 
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+
+      - name: Compile Windows installer
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6/ISCC.exe"
+          if (!(Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
+          & $iscc /Qp installer/PersianVoiceTyping.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed (exit code $LASTEXITCODE)." }
+          $setup = "installer-output/PersianVoiceTyping-Setup.exe"
+          if (!(Test-Path $setup)) { throw "Installer executable was not generated." }
+          Copy-Item $setup artifacts/
+
       - name: Upload executable and offline engine
         uses: actions/upload-artifact@v4
         with:
