@@ -448,12 +448,26 @@ public partial class MainWindow : Window
                         await Dispatcher.InvokeAsync(() => StatusText.Text = "سرویس TSF در پنجره مقصد فعال نیست؛ در همان برنامه با Win+Space گزینه Persian Voice Typing را انتخاب کن.");
                     continue;
                 }
-                var hello = new byte[32];
-                int helloCount = await pipe.ReadAsync(hello.AsMemory(), token).AsTask()
-                    .WaitAsync(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
-                var helloText = Encoding.ASCII.GetString(hello, 0, helloCount);
-                if (!helloText.StartsWith("READY", StringComparison.Ordinal))
-                    throw new IOException("TSF service handshake was not received.");
+                // Read the complete READY line; a pipe read may return partial data.
+                var helloBuffer = new byte[32];
+                var helloTextBuilder = new StringBuilder();
+                using (var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    handshakeCts.CancelAfter(TimeSpan.FromSeconds(10));
+                    while (!helloTextBuilder.ToString().Contains("\n", StringComparison.Ordinal))
+                    {
+                        int helloCount = await pipe.ReadAsync(helloBuffer.AsMemory(), handshakeCts.Token)
+                            .ConfigureAwait(false);
+                        if (helloCount == 0)
+                            throw new IOException("TSF pipe closed before READY handshake.");
+                        helloTextBuilder.Append(Encoding.ASCII.GetString(helloBuffer, 0, helloCount));
+                        if (helloTextBuilder.Length > 128)
+                            throw new IOException("TSF READY handshake exceeded 128 bytes.");
+                    }
+                }
+                var helloText = helloTextBuilder.ToString();
+                if (!helloText.StartsWith("READY\n", StringComparison.Ordinal))
+                    throw new IOException("Unexpected TSF handshake: " + helloText.Replace("\r", "\\r").Replace("\n", "\\n"));
                 if (_recording)
                     await Dispatcher.InvokeAsync(() => StatusText.Text = "سرویس TSF در برنامه مقصد فعال است؛ دیکته زنده در حال درج است.");
                 while (pipe.IsConnected && !token.IsCancellationRequested)
@@ -472,11 +486,35 @@ public partial class MainWindow : Window
             }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { if (token.IsCancellationRequested) break; }
-            catch (IOException) { }
-            catch (Exception ex) { await Dispatcher.InvokeAsync(() => StatusText.Text = "ارتباط سرویس TSF قطع شد: " + ex.Message); }
+            catch (IOException ex)
+            {
+                await LogTsfDiagnosticAsync(processId, threadId, "IO", ex);
+            }
+            catch (Exception ex)
+            {
+                await LogTsfDiagnosticAsync(processId, threadId, "UNEXPECTED", ex);
+                await Dispatcher.InvokeAsync(() => StatusText.Text =
+                    "ارتباط سرویس TSF قطع شد: " + ex.GetType().Name + ": " + ex.Message);
+            }
             finally { pipe?.Dispose(); }
         }
         _tsfPipeTasks.TryRemove(key, out _);
+    }
+
+    private static async Task LogTsfDiagnosticAsync(uint processId, uint threadId, string category, Exception ex)
+    {
+        try
+        {
+            var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PersianVoiceTyping", "Logs");
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, "tsf-pipe.log");
+            var entry = $"[{DateTime.Now:O}] {category} targetPid={processId} targetTid={threadId} " +
+                $"type={ex.GetType().FullName} hresult=0x{ex.HResult:X8} message={ex.Message}{Environment.NewLine}" +
+                ex.StackTrace + Environment.NewLine + Environment.NewLine;
+            await File.AppendAllTextAsync(path, entry).ConfigureAwait(false);
+        }
+        catch { }
     }
 
     private void QueueTsfCommand(string command)
