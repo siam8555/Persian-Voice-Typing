@@ -264,7 +264,7 @@ STDAPI DllRegisterServer() {
     std::wstring key = L"Software\\Classes\\CLSID\\" + std::wstring(guid);
     HRESULT hr = SetStringValue(HKEY_LOCAL_MACHINE, key, nullptr, L"Persian Voice Typing TSF");
     if (FAILED(hr)) return hr;
-    hr = SetStringValue(HKEY_CURRENT_USER, key + L"\\InprocServer32", nullptr, module);
+    hr = SetStringValue(HKEY_LOCAL_MACHINE, key + L"\\InprocServer32", nullptr, module);
     if (FAILED(hr)) return hr;
     hr = SetStringValue(HKEY_CURRENT_USER, key + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
     if (FAILED(hr)) return hr;
