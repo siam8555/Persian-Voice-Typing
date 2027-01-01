@@ -183,7 +183,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            Clipboard.SetText(text);
+            System.Windows.Clipboard.SetText(text);
             SetForegroundWindow(target);
             Thread.Sleep(180);
             var inputs = new[] { Key(0x11, 0), Key(0x56, 0), Key(0x56, 2), Key(0x11, 2) };
