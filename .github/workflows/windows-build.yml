@@ -24,6 +24,19 @@ jobs:
           if ((Get-Item "$bundle/models/silero_vad.onnx.gz").Length -lt 500000) { throw "VAD model download is incomplete." }
           Write-Host "Bundled TinyASR web runtime and Persian/VAD models."
 
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build native TSF text service (x64 and x86)
+        shell: pwsh
+        run: |
+          msbuild native/TsfTextService/TsfTextService.vcxproj /m /p:Configuration=Release /p:Platform=x64
+          msbuild native/TsfTextService/TsfTextService.vcxproj /m /p:Configuration=Release /p:Platform=Win32
+          New-Item -ItemType Directory -Force artifacts/Tsf/x64, artifacts/Tsf/x86 | Out-Null
+          Copy-Item native/TsfTextService/x64/Release/PersianVoiceTypingTsf.dll artifacts/Tsf/x64/
+          Copy-Item native/TsfTextService/Win32/Release/PersianVoiceTypingTsf.dll artifacts/Tsf/x86/
+          Copy-Item scripts/Install-Tsf.ps1, scripts/Uninstall-Tsf.ps1 artifacts/
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
@@ -39,6 +52,9 @@ jobs:
           if (!(Test-Path "$root/web/index.html")) { throw "TinyASR web runtime missing from publish output." }
           if (!(Test-Path "$root/models/fa.tzf.gz")) { throw "Persian model missing from publish output." }
           if (!(Test-Path "$root/models/silero_vad.onnx.gz")) { throw "VAD model missing from publish output." }
+          if (!(Test-Path "artifacts/Tsf/x64/PersianVoiceTypingTsf.dll")) { throw "x64 TSF component missing." }
+          if (!(Test-Path "artifacts/Tsf/x86/PersianVoiceTypingTsf.dll")) { throw "x86 TSF component missing." }
+          if (!(Test-Path "artifacts/Install-Tsf.ps1")) { throw "TSF installer script missing." }
           Get-ChildItem $root -Recurse | Measure-Object -Property Length -Sum | Format-List
 
       - name: Upload executable and offline engine
