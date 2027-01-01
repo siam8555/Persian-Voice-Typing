@@ -60,6 +60,7 @@ public partial class MainWindow : Window
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         SetupTray();
+        _pipeCts = new CancellationTokenSource();
         _appWindow = new WindowInteropHelper(this).Handle;
         _source = HwndSource.FromHwnd(_appWindow);
         _source?.AddHook(WndProc);
