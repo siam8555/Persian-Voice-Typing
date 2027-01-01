@@ -240,11 +240,22 @@ public partial class MainWindow : Window
                 if (targetThread != 0 && targetThread != currentThread)
                     attached = AttachThreadInput(currentThread, targetThread, true);
 
-                if (!SetForegroundWindow(target))
-                    StatusText.Text = "هشدار: ویندوز اجازه تغییر پنجره فعال را نداد؛ تلاش برای درج ادامه دارد.";
-                Thread.Sleep(120);
+                // Foreground activation is restricted by Windows. Never inject text unless
+                // the intended destination is verifiably the foreground window.
+                bool activated = SetForegroundWindow(target);
+                Thread.Sleep(180);
+                IntPtr foreground = GetForegroundWindow();
+                if (foreground != target)
+                {
+                    uint foregroundPid;
+                    GetWindowThreadProcessId(foreground, out foregroundPid);
+                    StatusText.Text =
+                        $"درج ایمن متوقف شد: پنجره مقصد فعال نشد. مقصد PID={targetPid}، پنجره فعال PID={foregroundPid}، SetForegroundWindow={activated}.";
+                    return;
+                }
 
-                // Send UTF-16 code units as Unicode keyboard input; do not modify the clipboard.
+                // Send UTF-16 code units only after verifying the foreground target.
+                // This diagnostic build intentionally avoids typing into an unintended window.
                 var inputs = new INPUT[text.Length * 2];
                 for (int i = 0; i < text.Length; i++)
                 {
