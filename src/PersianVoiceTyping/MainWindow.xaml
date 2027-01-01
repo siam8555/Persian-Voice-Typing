@@ -13,7 +13,7 @@
   <Border Grid.Row="1" Background="White" CornerRadius="10" Padding="12" Margin="0,14,0,12">
    <StackPanel>
     <TextBlock x:Name="StatusText" Text="در حال بارگذاری موتور TinyASR..." FontSize="14"/>
-    <TextBlock Text="میانبر سراسری: Ctrl + Alt + Space | با کوچک‌کردن پنجره، برنامه در کنار ساعت باقی می‌ماند." Foreground="#52736B" Margin="0,7,0,0"/>
+    <TextBlock Text="موتور تشخیص کاملاً آفلاین است | میانبر سراسری: Ctrl + Space | با کوچک‌کردن پنجره، برنامه در کنار ساعت باقی می‌ماند." Foreground="#52736B" Margin="0,7,0,0"/>
    </StackPanel>
   </Border>
   <Border Grid.Row="2" Background="White" CornerRadius="10" Padding="10">
