@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Collections.Concurrent;
 using System.Text;
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -61,6 +62,7 @@ public partial class MainWindow : Window
     {
         SetupTray();
         _pipeCts = new CancellationTokenSource();
+        await OfferTsfSetupIfNeededAsync();
         _appWindow = new WindowInteropHelper(this).Handle;
         _source = HwndSource.FromHwnd(_appWindow);
         _source?.AddHook(WndProc);
@@ -160,11 +162,72 @@ public partial class MainWindow : Window
     {
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("نمایش برنامه", null, (_, _) => ShowWindow());
+        menu.Items.Add("فعال‌سازی تایپ در برنامه‌های دیگر", null, async (_, _) => await InstallTsfAsync());
         menu.Items.Add("خروج", null, (_, _) => ExitApplication());
         _tray = new Forms.NotifyIcon { Icon = Drawing.SystemIcons.Application, Text = "تایپ صوتی فارسی", ContextMenuStrip = menu, Visible = true };
         _tray.DoubleClick += (_, _) => ShowWindow();
     }
 
+    private string TsfInstallDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PersianVoiceTyping", "Tsf");
+    private string TsfInstallMarker => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PersianVoiceTyping", "tsf-installed.flag");
+    private string TsfDeclinedMarker => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PersianVoiceTyping", "tsf-declined.flag");
+
+    private async Task OfferTsfSetupIfNeededAsync()
+    {
+        if (File.Exists(TsfInstallMarker) || File.Exists(TsfDeclinedMarker)) return;
+        await InstallTsfAsync();
+    }
+
+    private async Task InstallTsfAsync()
+    {
+        var answer = MessageBox.Show(
+            "برای تایپ مستقیم در برنامه‌هایی مانند Word و Telegram، برنامه باید سرویس ورودی متن Windows (TSF) را برای حساب کاربری فعلی ثبت کند.\\n\\nاین کار معمولاً به دسترسی مدیر سیستم نیاز ندارد و اجازه کنترل عمومی رایانه نیست. برنامه‌های اجراشده با دسترسی بالاتر ممکن است همچنان محدود باشند.\\n\\nآیا اجازه می‌دهید؟",
+            "فعال‌سازی تایپ در برنامه‌های دیگر", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        var markerDirectory = Path.GetDirectoryName(TsfInstallMarker)!;
+        Directory.CreateDirectory(markerDirectory);
+        if (answer != MessageBoxResult.Yes)
+        {
+            File.WriteAllText(TsfDeclinedMarker, DateTime.UtcNow.ToString("O"));
+            StatusText.Text = "ثبت TSF انجام نشد؛ تایپ در برنامه‌های دیگر فعال نیست.";
+            return;
+        }
+
+        try
+        {
+            var sourceX64 = Path.Combine(AppContext.BaseDirectory, "Tsf", "x64", "PersianVoiceTypingTsf.dll");
+            var sourceX86 = Path.Combine(AppContext.BaseDirectory, "Tsf", "x86", "PersianVoiceTypingTsf.dll");
+            if (!File.Exists(sourceX64) || !File.Exists(sourceX86))
+                throw new FileNotFoundException("فایل‌های سرویس TSF در بسته برنامه پیدا نشدند.");
+            Directory.CreateDirectory(TsfInstallDirectory);
+            var targetX64 = Path.Combine(TsfInstallDirectory, "PersianVoiceTypingTsf-x64.dll");
+            var targetX86 = Path.Combine(TsfInstallDirectory, "PersianVoiceTypingTsf-x86.dll");
+            File.Copy(sourceX64, targetX64, true);
+            File.Copy(sourceX86, targetX86, true);
+
+            var regsvr64 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "regsvr32.exe");
+            var regsvr32 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SysWOW64", "regsvr32.exe");
+            await RegisterTsfDllAsync(regsvr64, targetX64);
+            await RegisterTsfDllAsync(regsvr32, targetX86);
+            File.WriteAllText(TsfInstallMarker, DateTime.UtcNow.ToString("O"));
+            if (File.Exists(TsfDeclinedMarker)) File.Delete(TsfDeclinedMarker);
+            StatusText.Text = "سرویس TSF برای این حساب ثبت شد. برای فعال‌شدن، از نوار زبان ویندوز صفحه‌کلید Persian Voice Typing را انتخاب کنید؛ ممکن است خروج و ورود مجدد به ویندوز لازم باشد.";
+            MessageBox.Show("ثبت سرویس انجام شد. از نوار زبان ویندوز، صفحه‌کلید «Persian Voice Typing» را انتخاب کنید. ممکن است لازم باشد یک‌بار از حساب ویندوز خارج شوید و دوباره وارد شوید.", "ثبت TSF", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = "فعال‌سازی TSF ناموفق بود: " + ex.Message;
+            MessageBox.Show("فعال‌سازی سرویس تایپ ویندوز انجام نشد:\\n" + ex.Message, "خطا در فعال‌سازی TSF", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private static async Task RegisterTsfDllAsync(string regsvrPath, string dllPath)
+    {
+        if (!File.Exists(regsvrPath)) throw new FileNotFoundException("ابزار ثبت سرویس ویندوز پیدا نشد.", regsvrPath);
+        var start = new ProcessStartInfo(regsvrPath, "/s \"" + dllPath + "\"") { UseShellExecute = false, CreateNoWindow = true };
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("اجرای regsvr32 ناموفق بود.");
+        await process.WaitForExitAsync();
+        if (process.ExitCode != 0) throw new InvalidOperationException("ثبت یکی از نسخه‌های TSF ناموفق بود. کد خروج: " + process.ExitCode);
+    }
     private void ShowWindow() { Show(); WindowState = WindowState.Normal; Activate(); }
 
     private void ExitApplication()
