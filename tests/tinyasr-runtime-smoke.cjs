@@ -35,21 +35,17 @@ const server = http.createServer((req, res) => {
     const modelLoadMs = Date.now() - started;
     const state = await page.evaluate(() => ({ loaded: Object.keys(loaded), ready, status: document.getElementById('status').textContent }));
     if (!state.loaded.some(x => x === 'fa.tzf')) throw new Error('Persian model did not reach loaded state: ' + JSON.stringify(state));
-    await page.evaluate(() => {
+    await page.evaluate(() => new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('TinyASR session stop timed out')), 15000);
+      const done = ev => {
+        if (ev.data?.type === 'error') { clearTimeout(timeout); worker.removeEventListener('message', done); reject(new Error(ev.data.text)); }
+        if (ev.data?.type === 'stopped') { clearTimeout(timeout); worker.removeEventListener('message', done); resolve(); }
+      };
+      worker.addEventListener('message', done);
       worker.postMessage({ type: 'start', file: 'fa.tzf', lang: 'fa' });
       worker.postMessage({ type: 'audio', x: new Float32Array(16000) });
       worker.postMessage({ type: 'stop' });
-    });
-    await page.waitForFunction(() => window.__pvtTestStopped === true, null, { timeout: 15000 }).catch(async () => {
-      await page.evaluate(() => new Promise((resolve, reject) => {
-        const old = worker.onmessage;
-        const timeout = setTimeout(() => reject(new Error('TinyASR session stop timed out')), 15000);
-        worker.addEventListener('message', function done(ev) {
-          if (ev.data?.type === 'stopped') { clearTimeout(timeout); worker.removeEventListener('message', done); resolve(); }
-        });
-        worker.onmessage = old;
-      }));
-    });
+    }));
     console.log(JSON.stringify({ result: 'PASS', engineReady: true, persianModelLoaded: true, modelLoadMs, silenceSession: 'PASS', status: state.status }, null, 2));
   } finally {
     await browser.close();
