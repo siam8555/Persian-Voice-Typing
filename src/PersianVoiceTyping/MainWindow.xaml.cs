@@ -324,10 +324,18 @@ public partial class MainWindow : Window
         if (!_ready) { StatusText.Text = "TinyASR هنوز آماده نیست."; return; }
         if (_recording) { await StopDictationAsync(true); return; }
 
-        // Capture the foreground application before any asynchronous WebView work.
+        // Resolve the actual focused child control, not just the top-level window.
+        // Office can host the active text client in a child HWND/thread.
         _targetWindow = GetForegroundWindow();
-        _targetThreadId = GetWindowThreadProcessId(_targetWindow, out _targetProcessId);
-        if (_targetWindow == _appWindow || _targetWindow == IntPtr.Zero)
+        var foregroundThread = GetWindowThreadProcessId(_targetWindow, out _targetProcessId);
+        var focusInfo = new GUITHREADINFO { cbSize = (uint)Marshal.SizeOf<GUITHREADINFO>() };
+        if (foregroundThread != 0 && GetGUIThreadInfo(foregroundThread, ref focusInfo) && focusInfo.hwndFocus != IntPtr.Zero)
+        {
+            _targetWindow = focusInfo.hwndFocus;
+            _targetThreadId = GetWindowThreadProcessId(_targetWindow, out _targetProcessId);
+        }
+        else _targetThreadId = foregroundThread;
+        if (_targetWindow == IntPtr.Zero || _targetProcessId == (uint)Environment.ProcessId)
         {
             StatusText.Text = "ابتدا در برنامه مقصد روی محل تایپ کلیک کنید و سپس Ctrl+Space را بزنید.";
             return;
@@ -337,6 +345,8 @@ public partial class MainWindow : Window
             // Keep the global-hotkey path short: select the configured language and
             // activate the microphone in one WebView round-trip. The previous fixed
             // 600 ms delay made every start feel sluggish.
+            _lastSentLiveText = "";
+            QueueTsfCommand("B");
             var startResult = await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
               const model = document.getElementById('model');
               if (!model) return 'no-model-control';
@@ -358,6 +368,7 @@ public partial class MainWindow : Window
             })();");
             if (!startResult.Contains("started", StringComparison.OrdinalIgnoreCase))
             {
+                QueueTsfCommand("E");
                 StatusText.Text = "شروع ضبط انجام نشد: " + startResult;
                 return;
             }
@@ -376,32 +387,26 @@ public partial class MainWindow : Window
         TranscriptBox.Text = live;
         TranscriptBox.ScrollToEnd();
 
-        // Keep external insertion restricted to TinyASR's frozen prefix. Open/tail
-        // hypotheses are revised by the recognizer and must not be appended as final text.
-        if (string.IsNullOrEmpty(stable)) return;
-        if (stable.StartsWith(_insertedStableText, StringComparison.Ordinal))
+        // Send the full current hypothesis. TSF replaces only the range created
+        // by this dictation session, so revised partial words appear immediately
+        // without duplicating prior text or disturbing text outside that range.
+        if (_recording && _targetWindow != IntPtr.Zero && !string.IsNullOrEmpty(live) &&
+            !string.Equals(live, _lastSentLiveText, StringComparison.Ordinal))
         {
-            var delta = stable.Substring(_insertedStableText.Length);
-            if (!string.IsNullOrEmpty(delta) && _targetWindow != IntPtr.Zero)
-            {
-                _ = SendTextToTsfAsync(delta);
-                _insertedStableText = stable;
-            }
-        }
-        else if (!string.IsNullOrEmpty(_insertedStableText))
-        {
-            StatusText.Text = "هشدار: موتور متن تأییدشده قبلی را اصلاح کرد؛ برای جلوگیری از متن تکراری، درج زنده متوقف شد.";
-            _recording = false;
-            StartButton.Content = "شروع دیکته";
+            QueueTsfCommand("U" + live.Replace("\r", "").Replace("\n", " "));
+            _lastSentLiveText = live;
         }
     }
 
     private async Task StopDictationAsync(bool insertText)
     {
+        _dictationStopped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         try { await TinyAsrView.CoreWebView2.ExecuteScriptAsync("document.getElementById('mic')?.click();"); } catch { }
         _recording = false;
         StartButton.Content = "شروع دیکته";
-        await Task.Delay(150);
+        try { await _dictationStopped.Task.WaitAsync(TimeSpan.FromSeconds(2)); } catch (TimeoutException) { }
+        QueueTsfCommand("E");
+        _dictationStopped = null;
         // TinyASR sends its final committed events through WebMessageReceived on stop.
         // The transcript shown in the app is the committed text received from that stream.
         StatusText.Text = insertText
@@ -438,9 +443,7 @@ public partial class MainWindow : Window
                     }
                     else
                     {
-                        await pipe.WriteAsync(new byte[] { 10 }, token).ConfigureAwait(false);
-                        await pipe.FlushAsync(token).ConfigureAwait(false);
-                        await Task.Delay(500, token).ConfigureAwait(false);
+                        await Task.Delay(10, token).ConfigureAwait(false);
                     }
                 }
             }
@@ -453,14 +456,13 @@ public partial class MainWindow : Window
         _tsfPipeTasks.TryRemove(key, out _);
     }
 
-    private Task SendTextToTsfAsync(string text)
+    private void QueueTsfCommand(string command)
     {
-        if (_targetProcessId == 0 || _targetThreadId == 0 || string.IsNullOrEmpty(text)) return Task.CompletedTask;
+        if (_targetProcessId == 0 || _targetThreadId == 0 || string.IsNullOrEmpty(command)) return;
         ulong key = ((ulong)_targetProcessId << 32) | _targetThreadId;
         var queue = _tsfPendingText.GetOrAdd(key, _ => new ConcurrentQueue<string>());
-        queue.Enqueue(text.Replace("\r", "").Replace("\n", " "));
+        queue.Enqueue(command.Replace("\r", "").Replace("\n", " "));
         EnsureTsfPipeServer(_targetProcessId, _targetThreadId);
-        return Task.CompletedTask;
     }
     private void PasteIntoTarget(string text, IntPtr target)
     {
