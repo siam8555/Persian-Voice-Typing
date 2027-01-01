@@ -181,7 +181,7 @@ public partial class MainWindow : Window
     private async Task InstallTsfAsync()
     {
         var answer = MessageBox.Show(
-            "برای تایپ مستقیم در برنامه‌هایی مانند Word و Telegram، باید سرویس ورودی متن Windows (TSF) نصب شود. ویندوز برای ثبت این سرویس درخواست دسترسی مدیر سیستم (UAC) نمایش می‌دهد.\\n\\nاین سرویس فقط متن دیکته‌شده را به محل تایپ فعال ارسال می‌کند؛ دسترسی عمومی به فایل‌ها یا کنترل رایانه درخواست نمی‌شود. برنامه‌های اجراشده با سطح دسترسی بالاتر ممکن است همچنان محدود باشند.\\n\\nآیا ادامه می‌دهید؟",
+            "برای تایپ مستقیم در برنامه‌هایی مانند Word و Telegram، باید سرویس ورودی متن Windows (TSF) نصب شود. ویندوز برای ثبت این سرویس درخواست دسترسی مدیر سیستم (UAC) نمایش می‌دهد.\n\nاین سرویس فقط متن دیکته‌شده را به محل تایپ فعال ارسال می‌کند؛ دسترسی عمومی به فایل‌ها یا کنترل رایانه درخواست نمی‌شود. برنامه‌های اجراشده با سطح دسترسی بالاتر ممکن است همچنان محدود باشند.\n\nآیا ادامه می‌دهید؟",
             "اجازه نصب سرویس تایپ ویندوز", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (answer != MessageBoxResult.Yes)
         {
@@ -213,7 +213,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             StatusText.Text = "نصب TSF ناموفق بود: " + ex.Message;
-            MessageBox.Show("نصب سرویس تایپ ویندوز انجام نشد:\\n" + ex.Message, "خطا در نصب TSF", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show("نصب سرویس تایپ ویندوز انجام نشد:\n" + ex.Message, "خطا در نصب TSF", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
     private void ShowWindow() { Show(); WindowState = WindowState.Normal; Activate(); }
