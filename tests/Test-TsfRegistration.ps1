@@ -12,7 +12,7 @@ foreach ($item in @(@{ Name = "x64"; Reg = $reg64; Dll = $x64; View = "64" }, @{
     if (!(Test-Path $item.Dll)) { throw "$($item.Name) TSF DLL is missing: $($item.Dll)" }
     $p = Start-Process -FilePath $item.Reg -ArgumentList @("/s", ('"' + $item.Dll + '"')) -Wait -PassThru
     if ($p.ExitCode -ne 0) {
-        $diagnostic = Join-Path $env:TEMP "PersianVoiceTyping-TsfRegister-$PID.log"
+        $diagnostic = Join-Path $env:TEMP "PersianVoiceTyping-TsfRegister-$($p.Id).log"
         Write-Host "regsvr32 exit code: $($p.ExitCode)"
         if (Test-Path $diagnostic) { Write-Host "Native registration diagnostics:"; Get-Content $diagnostic }
         else { Write-Host "Native registration diagnostic log was not created: $diagnostic" }
