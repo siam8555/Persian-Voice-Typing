@@ -134,39 +134,49 @@ public partial class MainWindow : Window
                 // and the current tail hypothesis. Forward all three for a genuinely live preview;
                 // only the frozen prefix is eligible for permanent insertion.
                 await TinyAsrView.CoreWebView2.ExecuteScriptAsync(@"(() => {
-                  const out = document.getElementById('out');
-                  const status = document.getElementById('status');
-                  if (!out || window.__pvtObserverInstalled) return;
-                  window.__pvtObserverInstalled = true;
-                  let lastLive = '', lastCommitted = '', preloadStarted = false;
+                  if (window.__pvtBootTimer || window.__pvtObserverInstalled) return;
+                  let lastLive = '', lastCommitted = '', preloadStarted = false, attempts = 0;
+                  const post = message => window.chrome.webview.postMessage(message);
                   const read = el => el && !el.classList.contains('empty') ? (el.innerText || el.textContent || '') : '';
-                  const send = () => {
-                    const frozen = read(out.children[0]);
-                    const open = read(out.children[1]);
-                    const tail = read(out.children[2]);
-                    const live = frozen + open + tail;
-                    if (live !== lastLive || frozen !== lastCommitted) {
-                      lastLive = live; lastCommitted = frozen;
-                      window.chrome.webview.postMessage({type:'live', text:live, committed:frozen});
-                    }
-                  };
-                  const preload = () => {
-                    if (preloadStarted || !status || !/^Ready/.test(status.textContent.trim()) ||
-                        typeof getModel !== 'function') return;
+                  const attach = () => {
+                    const out = document.getElementById('out');
+                    const status = document.getElementById('status');
                     const model = document.getElementById('model');
-                    const opt = model && [...model.options].find(o => /Persian/i.test(o.text));
-                    if (!opt) return;
-                    preloadStarted = true;
-                    window.chrome.webview.postMessage({type:'engine-ready'});
-                    getModel(+opt.value).then(() =>
-                      window.chrome.webview.postMessage({type:'model-ready'}))
-                      .catch(err => window.chrome.webview.postMessage({type:'model-error', error:String(err)}));
+                    if (!out || !status || !model || typeof getModel !== 'function') return false;
+                    window.__pvtObserverInstalled = true;
+                    const send = () => {
+                      const frozen = read(out.children[0]);
+                      const open = read(out.children[1]);
+                      const tail = read(out.children[2]);
+                      const live = frozen + open + tail;
+                      if (live !== lastLive || frozen !== lastCommitted) {
+                        lastLive = live; lastCommitted = frozen;
+                        post({type:'live', text:live, committed:frozen});
+                      }
+                    };
+                    const preload = () => {
+                      if (preloadStarted || !/^Ready/.test((status.textContent || '').trim())) return;
+                      const opt = [...model.options].find(o => /Persian/i.test(o.text));
+                      if (!opt) return;
+                      preloadStarted = true;
+                      post({type:'engine-ready'});
+                      Promise.resolve().then(() => getModel(+opt.value)).then(() => {
+                        post({type:'model-ready'});
+                      }).catch(err => post({type:'model-error', error:String(err && (err.stack || err.message) || err)}));
+                    };
+                    new MutationObserver(send).observe(out, {subtree:true, childList:true, characterData:true});
+                    new MutationObserver(preload).observe(status, {childList:true, characterData:true, subtree:true});
+                    preload();
+                    send();
+                    return true;
                   };
-                  new MutationObserver(send).observe(out, {subtree:true, childList:true, characterData:true});
-                  if (status) new MutationObserver(preload).observe(status, {childList:true, characterData:true, subtree:true});
-                  // The engine can finish booting before this observer is attached. Check its current state too.
-                  preload();
-                  send();
+                  window.__pvtBootTimer = setInterval(() => {
+                    attempts++;
+                    if (attach()) { clearInterval(window.__pvtBootTimer); window.__pvtBootTimer = null; return; }
+                    if (attempts === 200) post({type:'model-error', error:'TinyASR page controls did not appear (out/status/model/getModel missing).'});
+                    if (attempts > 240) { clearInterval(window.__pvtBootTimer); window.__pvtBootTimer = null; }
+                  }, 250);
+                  attach();
                 })();");
                 StatusText.Text = "موتور تشخیص گفتار راه‌اندازی شد؛ در حال بارگذاری مدل فارسی…";
             };
