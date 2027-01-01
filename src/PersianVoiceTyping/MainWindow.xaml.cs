@@ -191,13 +191,6 @@ public partial class MainWindow : Window
                     const model = document.getElementById('model');
                     if (!out || !status || !model || typeof getModel !== 'function') return false;
                     window.__pvtObserverInstalled = true;
-                    if (!window.__pvtWorkerHooks && typeof worker !== 'undefined' && worker) {
-                      window.__pvtWorkerHooks = true;
-                      worker.addEventListener('message', ev => {
-                        if (ev.data?.type === 'ready') engineThreads = ev.data.threads || 1;
-                        if (ev.data?.type === 'stopped') post({type:'dictation-stopped'});
-                      });
-                    }
                     const send = () => {
                       const frozen = read(out.children[0]);
                       const live = out.querySelector('.empty') ? '' : (out.innerText || out.textContent || '');
@@ -208,6 +201,14 @@ public partial class MainWindow : Window
                     };
                     const preload = () => {
                       if (preloadStarted || !/^Ready/.test((status.textContent || '').trim())) return;
+                      const readyMatch = (status.textContent || '').match(/^Ready(?: \\((\\d+) threads\\))?/);
+                      engineThreads = readyMatch ? Number(readyMatch[1] || 1) : 1;
+                      if (!window.__pvtWorkerHooks && typeof worker !== 'undefined' && worker) {
+                        window.__pvtWorkerHooks = true;
+                        worker.addEventListener('message', ev => {
+                          if (ev.data?.type === 'stopped') post({type:'dictation-stopped'});
+                        });
+                      }
                       const opt = [...model.options].find(o => /Persian/i.test(o.text));
                       if (!opt) return;
                       preloadStarted = true;
