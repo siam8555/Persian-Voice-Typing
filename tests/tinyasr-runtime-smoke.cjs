@@ -38,6 +38,15 @@ const server = http.createServer((req, res) => {
     const modelLoadMs = Date.now() - started;
     const state = await page.evaluate(() => ({ loaded: Object.keys(loaded), ready, status: document.getElementById('status').textContent }));
     if (!state.loaded.some(x => x === 'fa.tzf')) throw new Error('Persian model did not reach loaded state: ' + JSON.stringify(state));
+    const reset = await page.evaluate(() => {
+      paras = [[{ text: 'PREVIOUS_SESSION_TEXT', join: false }]];
+      renderFrozen();
+      show();
+      document.getElementById('clear').click();
+      return { output: document.getElementById('out').textContent, frozenCount: paras.flat().length };
+    });
+    if (reset.output.includes('PREVIOUS_SESSION_TEXT') || reset.frozenCount !== 0)
+      throw new Error('TinyASR clear-session regression: ' + JSON.stringify(reset));
     await page.evaluate(() => new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('TinyASR session stop timed out')), 15000);
       const done = ev => {
