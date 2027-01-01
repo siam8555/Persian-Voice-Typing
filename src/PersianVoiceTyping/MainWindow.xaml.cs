@@ -201,7 +201,7 @@ public partial class MainWindow : Window
                     };
                     const preload = () => {
                       if (preloadStarted || !/^Ready/.test((status.textContent || '').trim())) return;
-                      const readyMatch = (status.textContent || '').match(/^Ready(?: \\((\\d+) threads\\))?/);
+                      const readyMatch = (status.textContent || '').match(/^Ready(?: \((\d+) threads\))?/);
                       engineThreads = readyMatch ? Number(readyMatch[1] || 1) : 1;
                       if (!window.__pvtWorkerHooks && typeof worker !== 'undefined' && worker) {
                         window.__pvtWorkerHooks = true;
