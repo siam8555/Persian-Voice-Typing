@@ -1,0 +1,79 @@
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+internal static class Program
+{
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("PersianVoiceTypingTsf.dll", EntryPoint = "PVT_ActivateProfileForCurrentThread",
+        ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    private static extern int ActivateTsfProfile();
+
+    [STAThread]
+    public static int Main()
+    {
+        var app = new Application();
+        var editor = new TextBox
+        {
+            AcceptsReturn = true,
+            FontSize = 22,
+            Margin = new Thickness(20),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        var window = new Window
+        {
+            Title = "Persian Voice Typing TSF integration test",
+            Width = 600,
+            Height = 260,
+            Content = editor
+        };
+        window.Loaded += async (_, _) =>
+        {
+            var resultPath = Environment.GetEnvironmentVariable("PVT_TSF_TEST_RESULT")
+                ?? Path.Combine(AppContext.BaseDirectory, "tsf-integration-result.txt");
+            try
+            {
+                window.Activate();
+                editor.Focus();
+                Keyboard.Focus(editor);
+                await Task.Delay(300);
+
+                var pid = Environment.ProcessId;
+                var tid = GetCurrentThreadId();
+                var pipeName = $"PersianVoiceTyping-Tsf-{pid}-{tid}";
+                await using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.Out, 1,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                var connection = pipe.WaitForConnectionAsync();
+
+                var hr = ActivateTsfProfile();
+                if (hr < 0) Marshal.ThrowExceptionForHR(hr);
+                await connection.WaitAsync(TimeSpan.FromSeconds(20));
+
+                var expected = "سلام";
+                var bytes = Encoding.UTF8.GetBytes(expected + "\n");
+                await pipe.WriteAsync(bytes);
+                await pipe.FlushAsync();
+
+                var deadline = DateTime.UtcNow.AddSeconds(10);
+                while (DateTime.UtcNow < deadline && editor.Text != expected)
+                    await Task.Delay(50);
+                if (editor.Text != expected)
+                    throw new InvalidOperationException($"TSF did not insert the expected text. Actual editor text: '{editor.Text}'");
+
+                File.WriteAllText(resultPath, "PASS: Persian text was inserted into a focused WPF TextBox through the registered TSF service.");
+                app.Shutdown(0);
+            }
+            catch (Exception ex)
+            {
+                try { File.WriteAllText(resultPath, "FAIL: " + ex); } catch { }
+                app.Shutdown(1);
+            }
+        };
+        return app.Run(window);
+    }
+}
