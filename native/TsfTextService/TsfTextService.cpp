@@ -326,6 +326,20 @@ STDAPI DllUnregisterServer() {
     return S_OK;
 }
 
+// Test/diagnostic entry point: activates this TIP on the calling UI thread.
+extern "C" __declspec(dllexport) HRESULT WINAPI PVT_ActivateProfileForCurrentThread() {
+    ScopedComInit com;
+    if (FAILED(com.Result())) return com.Result();
+    ITfInputProcessorProfiles* profiles = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
+        IID_ITfInputProcessorProfiles, reinterpret_cast<void**>(&profiles));
+    if (FAILED(hr) || !profiles) return FAILED(hr) ? hr : E_FAIL;
+    hr = profiles->ActivateLanguageProfile(CLSID_PersianVoiceTyping, 0x0429,
+        GUID_PersianVoiceTyping_Profile);
+    profiles->Release();
+    return hr;
+}
+
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) { g_instance = instance; DisableThreadLibraryCalls(instance); }
     return TRUE;
