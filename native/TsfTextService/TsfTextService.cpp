@@ -250,21 +250,29 @@ STDAPI DllRegisterServer() {
     ITfInputProcessorProfiles* profiles = nullptr;
     hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
         IID_ITfInputProcessorProfiles, reinterpret_cast<void**>(&profiles));
-    if (SUCCEEDED(hr) && profiles) {
-        hr = profiles->Register(CLSID_PersianVoiceTyping);
-        if (SUCCEEDED(hr)) {
-            const wchar_t description[] = L"Persian Voice Typing";
-            profiles->AddLanguageProfile(CLSID_PersianVoiceTyping, 0x0401,
-                GUID_PersianVoiceTyping_Profile, description,
-                static_cast<ULONG>(wcslen(description)), module, static_cast<ULONG>(wcslen(module)), 0);
-            profiles->EnableLanguageProfile(CLSID_PersianVoiceTyping, 0x0401,
+    if (FAILED(hr) || !profiles) return FAILED(hr) ? hr : E_FAIL;
+
+    hr = profiles->Register(CLSID_PersianVoiceTyping);
+    if (SUCCEEDED(hr)) {
+        const wchar_t description[] = L"Persian Voice Typing";
+        hr = profiles->AddLanguageProfile(CLSID_PersianVoiceTyping, 0x0429,
+            GUID_PersianVoiceTyping_Profile, description,
+            static_cast<ULONG>(wcslen(description)), module, static_cast<ULONG>(wcslen(module)), 0);
+        if (SUCCEEDED(hr))
+            hr = profiles->EnableLanguageProfile(CLSID_PersianVoiceTyping, 0x0429,
                 GUID_PersianVoiceTyping_Profile, TRUE);
-        }
-        profiles->Release();
     }
-    // COM registration is per-user. Profile APIs may be unavailable on restricted
-    // systems; the installer reports registration success separately.
-    return S_OK;
+    profiles->Release();
+    if (FAILED(hr)) return hr;
+
+    ITfCategoryMgr* categories = nullptr;
+    hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
+        IID_ITfCategoryMgr, reinterpret_cast<void**>(&categories));
+    if (FAILED(hr) || !categories) return FAILED(hr) ? hr : E_FAIL;
+    hr = categories->RegisterCategory(CLSID_PersianVoiceTyping, GUID_TFCAT_TIP_KEYBOARD,
+        CLSID_PersianVoiceTyping);
+    categories->Release();
+    return hr;
 }
 
 STDAPI DllUnregisterServer() {
